@@ -15,7 +15,7 @@ export default class Warns extends BotModule {
         if (!this.config.moderation.warn.canExpire) return []
         return [{
             name: "warnings.expiration",
-            intervalMs: Math.floor(this.config.checkInterval * 3_600_000),
+            intervalMs: Math.round(this.config.checkInterval * 3_600_000),
             runOnStart: true,
             run: () => this.checkRoles()
         }]

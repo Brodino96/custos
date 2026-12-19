@@ -2,6 +2,8 @@ services:
   custos:
     build: .
     restart: "no"
+    environment:
+      DISCORD_TOKEN: "${DISCORD_TOKEN:-}"
     volumes:
       - ./config:/usr/src/app/config
       - ./data:/usr/src/app/data

@@ -6,7 +6,7 @@ import { Bot } from "../src/core/bot"
 import { BotModule } from "../src/core/module"
 import { openDatabase } from "../src/database/database"
 
-function setup() {
+function setup(config = example) {
     const log: string[] = []
     const guild = {
         id: example.bot.guildId,
@@ -23,8 +23,20 @@ function setup() {
     const db = openDatabase(guild.id, ":memory:")
     const close = db.close
     db.close = () => { close(); log.push("close") }
-    return { bot: new Bot(example, db, client as unknown as Client), client, guild, log }
+    return { bot: new Bot(config, db, client as unknown as Client), client, guild, log }
 }
+
+test("invalid guild roles abort startup before module initialization or command synchronization", async () => {
+    const config = structuredClone(example)
+    config.joinRoles.enabled = true
+    const { bot, guild, log } = setup(config)
+    Object.assign(guild, { roles: { fetch: async () => new Map() } })
+    guild.commands.fetch = async () => { log.push("fetch commands"); return new Map() }
+    bot.addModule(class extends BotModule { init() { log.push("init") } })
+    await expect(bot.init()).rejects.toThrow("joinRoles.roles[0]")
+    await bot.shutdown()
+    expect(log).toEqual(["login", "destroy", "close"])
+})
 
 test("startup syncs once; shutdown drains command, member and scheduler work before disposing modules", async () => {
     const { bot, guild, client, log } = setup()

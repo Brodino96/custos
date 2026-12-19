@@ -47,6 +47,7 @@ test("snapshot replacement is distinct, atomic and allows an empty snapshot", ()
 
 function setup(...held: string[]) {
     const config = structuredClone(example)
+    config.persistentRoles.enabled = true
     config.joinRoles.roles = ["temp", "temp", "second"]
     config.moderation.warn.roles = ["warn"]
     Object.assign(config.switchingRoles.roles, { old: ["a", "a", "b"], next: ["c"] })

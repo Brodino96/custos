@@ -1,0 +1,151 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Custos configuration",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["bot"],
+    "properties": {
+        "$schema": { "type": "string" },
+        "checkInterval": {
+            "description": "Polling interval. Numbers are hours. Maximum: 2147483647 ms.",
+            "default": "2h",
+            "allOf": [{ "$ref": "#/definitions/duration" }],
+            "maximum": 596.5232352777778
+        },
+        "bot": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["guildId"],
+            "properties": {
+                "token": { "type": "string", "pattern": "\\S", "description": "Omit when supplying DISCORD_TOKEN." },
+                "guildId": { "$ref": "#/definitions/snowflake" },
+                "clientId": { "$ref": "#/definitions/snowflake" }
+            }
+        },
+        "joinRoles": {
+            "type": "object",
+            "additionalProperties": false,
+            "allOf": [{ "$ref": "#/definitions/requireRolesWhenEnabled" }],
+            "properties": {
+                "enabled": { "$ref": "#/definitions/enabled" },
+                "roles": { "$ref": "#/definitions/roles" },
+                "expires": { "type": "boolean", "default": true },
+                "duration": { "$ref": "#/definitions/roleDuration" }
+            }
+        },
+        "switchingRoles": {
+            "type": "object",
+            "description": "Role conflicts across mappings and temporary roles require runtime checks.",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": { "$ref": "#/definitions/enabled" },
+                "temp": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["first", "second"],
+                    "properties": {
+                        "first": { "$ref": "#/definitions/snowflake" },
+                        "second": { "$ref": "#/definitions/snowflake" }
+                    }
+                },
+                "roles": {
+                    "type": "object",
+                    "propertyNames": { "$ref": "#/definitions/snowflake" },
+                    "additionalProperties": { "$ref": "#/definitions/roles" }
+                },
+                "duration": { "$ref": "#/definitions/roleDuration" }
+            },
+            "if": { "$ref": "#/definitions/isEnabled" },
+            "then": {
+                "required": ["roles"],
+                "properties": { "roles": { "minProperties": 1, "additionalProperties": { "minItems": 1 } } }
+            }
+        },
+        "persistentRoles": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "enabled": { "$ref": "#/definitions/enabled" } }
+        },
+        "moderation": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "moderatorRoles": {
+                    "description": "Required for exile. Administrators can warn without moderator roles.",
+                    "allOf": [{ "$ref": "#/definitions/roles" }]
+                },
+                "warn": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "allOf": [{ "$ref": "#/definitions/requireRolesWhenEnabled" }],
+                    "properties": {
+                        "enabled": { "$ref": "#/definitions/enabled" },
+                        "roles": { "$ref": "#/definitions/roles" },
+                        "canExpire": { "type": "boolean", "default": true },
+                        "expiresAfter": {
+                            "description": "Warning lifetime. Numbers are days.",
+                            "default": "364d",
+                            "allOf": [{ "$ref": "#/definitions/duration" }]
+                        },
+                        "ban": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "enabled": { "$ref": "#/definitions/enabled" },
+                                "banMessage": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S" }
+                            }
+                        }
+                    }
+                },
+                "exile": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "allOf": [{ "$ref": "#/definitions/requireRolesWhenEnabled" }],
+                    "properties": {
+                        "enabled": { "$ref": "#/definitions/enabled" },
+                        "roles": { "$ref": "#/definitions/roles" },
+                        "stripRoles": { "type": "boolean", "default": false }
+                    }
+                }
+            },
+            "if": {
+                "required": ["exile"],
+                "properties": { "exile": { "$ref": "#/definitions/isEnabled" } }
+            },
+            "then": {
+                "required": ["moderatorRoles"],
+                "properties": { "moderatorRoles": { "minItems": 1 } }
+            }
+        }
+    },
+    "definitions": {
+        "snowflake": {
+            "description": "Discord ID as a string. The unsigned 64-bit maximum requires a runtime check.",
+            "type": "string",
+            "pattern": "^[1-9][0-9]{16,19}(?![\\s\\S])"
+        },
+        "roles": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "$ref": "#/definitions/snowflake" }
+        },
+        "enabled": { "type": "boolean", "default": false },
+        "isEnabled": { "required": ["enabled"], "properties": { "enabled": { "const": true } } },
+        "requireRolesWhenEnabled": {
+            "if": { "$ref": "#/definitions/isEnabled" },
+            "then": { "required": ["roles"], "properties": { "roles": { "minItems": 1 } } }
+        },
+        "duration": {
+            "description": "Positive number or decimal with unit s, m, h, d or w (e.g. 1.5h).",
+            "oneOf": [
+                { "type": "number", "exclusiveMinimum": 0 },
+                { "type": "string", "pattern": "^(?=[0.]*[1-9])[0-9]+(?:\\.[0-9]+)?[smhdw](?![\\s\\S])" }
+            ]
+        },
+        "roleDuration": {
+            "description": "Role lifetime. Numbers are days.",
+            "default": "30d",
+            "allOf": [{ "$ref": "#/definitions/duration" }]
+        }
+    }
+}

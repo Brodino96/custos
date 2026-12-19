@@ -2,6 +2,7 @@ import { Client, Events, type Guild, type GuildMember, type Interaction, type Pa
 import type { CustosDatabase } from "../database/database"
 import type { ConfigType } from "../utils/config"
 import Logger from "../utils/logger"
+import { validateGuildRoles } from "../utils/roles"
 import { CommandRegistry } from "./commandRegistry"
 import type { BotModule } from "./module"
 import { Permissions } from "./permissions"
@@ -45,6 +46,8 @@ export class Bot {
         await this.client.login(this.config.bot.token)
         if (this.stopping) return
         this.server = await this.client.guilds.fetch(this.config.bot.guildId)
+        if (this.stopping) return
+        await validateGuildRoles(this.config, this.server)
         for (const module of this.modules) {
             if (this.stopping) return
             this.initialized.push(module)

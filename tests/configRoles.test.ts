@@ -1,0 +1,121 @@
+import { expect, mock, test } from "bun:test"
+import type { Guild, Role } from "discord.js"
+import example from "../config.example.json"
+import { validateGuildRoles, validateRoleAssignments } from "../src/utils/roles"
+
+const source = "111111111111111111"
+const target = "222222222222222222"
+const join = "333333333333333333"
+const moderator = "444444444444444444"
+const warn = "555555555555555555"
+const exile = "666666666666666666"
+
+function fixture() {
+    const config = structuredClone(example)
+    config.joinRoles.enabled = config.switchingRoles.enabled = true
+    config.moderation.warn.enabled = config.moderation.exile.enabled = true
+    config.bot.guildId = "777777777777777777"
+    config.joinRoles.roles = [join]
+    config.switchingRoles.roles = { [source]: [target] }
+    config.switchingRoles.temp = { first: "", second: "" }
+    config.moderation.moderatorRoles = [moderator]
+    config.moderation.warn.roles = [warn]
+    config.moderation.exile.roles = [exile]
+    return config
+}
+
+function guildFixture() {
+    const roles = new Map<string, Pick<Role, "managed" | "editable">>()
+    for (const id of fields.keys()) roles.set(id, { managed: false, editable: true })
+    const fetch = mock(async () => roles)
+    const guild = { id: "777777777777777777", roles: { fetch } } as unknown as Guild
+    return { guild, roles, fetch }
+}
+
+const fields = new Map([
+    [moderator, "moderation.moderatorRoles[0]"], [warn, "moderation.warn.roles[0]"],
+    [exile, "moderation.exile.roles[0]"], [join, "joinRoles.roles[0]"],
+    [source, `switchingRoles.roles[${source}]`], [target, `switchingRoles.roles[${source}][0]`],
+])
+
+for (const [id, field] of fields) {
+    test(`missing ${field} identifies the field and role`, async () => {
+        const { guild, roles, fetch } = guildFixture()
+        roles.delete(id)
+        await expect(validateGuildRoles(fixture(), guild)).rejects.toThrow(`${field}: role ${id} does not exist`)
+        expect(fetch.mock.calls).toEqual([[]])
+    })
+
+    if (id === moderator) continue
+    test(`${field} must be editable and unmanaged`, async () => {
+        const { guild, roles } = guildFixture()
+        roles.set(id, { editable: true, managed: true })
+        await expect(validateGuildRoles(fixture(), guild)).rejects.toThrow(`${field}: role ${id} is managed`)
+        roles.set(id, { editable: false, managed: false })
+        await expect(validateGuildRoles(fixture(), guild)).rejects.toThrow(`${field}: role ${id} is not editable`)
+    })
+
+    test(`moderator conflict identifies ${field}`, () => {
+        const config = fixture()
+        config.moderation.moderatorRoles = [id]
+        expect(() => validateRoleAssignments(config)).toThrow(`${field} conflicts with moderation.moderatorRoles[0]`)
+    })
+}
+
+for (const kind of ["warn", "exile"] as const) {
+    for (const id of [join, source, target]) {
+        test(`${kind} conflicts with ${fields.get(id)}`, () => {
+            const config = fixture()
+            config.moderation[kind].roles = [id]
+            expect(() => validateRoleAssignments(config)).toThrow(`${fields.get(id)} conflicts with moderation.${kind}.roles`)
+        })
+    }
+}
+
+test("warning and exile roles must be distinct", () => {
+    const config = fixture()
+    config.moderation.exile.roles = [warn]
+    expect(() => validateRoleAssignments(config)).toThrow(/exile\.roles.*warn\.roles/)
+})
+
+test("join cannot grant a switch destination", () => {
+    const config = fixture()
+    config.joinRoles.roles = [target]
+    expect(() => validateRoleAssignments(config)).toThrow(/switchingRoles\.roles.*joinRoles\.roles/)
+})
+
+test("join can start a branching switch chain with converging paths and a temp pair", () => {
+    const config = fixture()
+    config.switchingRoles.temp = { first: join, second: source }
+    Object.assign(config.switchingRoles.roles, { [join]: [source, target] })
+    expect(validateRoleAssignments(config)).toBeUndefined()
+})
+
+test("rejects self switches and cycles beyond the first branch", () => {
+    const config = fixture()
+    config.switchingRoles.roles = { [source]: [source] }
+    expect(() => validateRoleAssignments(config)).toThrow(`cycle ${source} -> ${source}`)
+    const middle = "888888888888888888"
+    Object.assign(config.switchingRoles.roles, { [source]: [target, middle], [middle]: [source] })
+    expect(() => validateRoleAssignments(config)).toThrow(`cycle ${source} -> ${middle} -> ${source}`)
+})
+
+test("one bulk fetch accepts a managed, uneditable moderator role", async () => {
+    const { guild, roles, fetch } = guildFixture()
+    roles.set(moderator, { managed: true, editable: false })
+    await validateGuildRoles(fixture(), guild)
+    expect(fetch.mock.calls).toEqual([[]])
+})
+
+test("disabled modules contribute neither conflicts nor guild references", async () => {
+    const config = fixture()
+    config.joinRoles.enabled = config.switchingRoles.enabled = false
+    config.moderation.warn.enabled = config.moderation.exile.enabled = false
+    config.moderation.moderatorRoles = []
+    config.switchingRoles.roles = { [source]: [source] }
+    config.moderation.warn.roles = [join, exile]
+    const { guild, fetch } = guildFixture()
+    validateRoleAssignments(config)
+    await validateGuildRoles(config, guild)
+    expect(fetch).not.toHaveBeenCalled()
+})

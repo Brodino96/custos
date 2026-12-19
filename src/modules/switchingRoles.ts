@@ -9,7 +9,7 @@ export default class SwitchingRoles extends TimedRoles {
     protected readonly timers = this.bot.db.switchingRoles
     private readonly roles = new Map(Object.entries(this.config.switchingRoles.roles))
 
-    readonly commands: Command[] = [{
+    readonly commands: Command[] = this.config.switchingRoles.temp.first ? [{
         data: {
             type: ApplicationCommandType.ChatInput,
             name: "updaterole",
@@ -27,7 +27,7 @@ export default class SwitchingRoles extends TimedRoles {
             if (timer.dueAt > now) return "Your role is not ready to switch yet."
             return await this.processTimer(timer, now) ? "Role updated!" : "No eligible role was updated."
         }
-    }]
+    }] : []
 
     protected rolesAdded(before: GuildMember | PartialGuildMember, after: GuildMember): void {
         const now = Date.now()

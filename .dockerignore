@@ -10,6 +10,7 @@ backups
 **/*-shm
 **/*-journal
 .env
+.env.*
 node_modules
 dist
 .gitignore

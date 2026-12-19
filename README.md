@@ -31,13 +31,59 @@ Choose one method:
 
 If the config is missing, Custos creates it from `config.example.json` and exits
 with status 1. This is intentional. Compose has automatic restarts disabled.
-Edit `./config/config.json` on the host: set `bot.token`, `bot.clientId`,
-`bot.guildId` and the role IDs for enabled features. Keep Discord IDs as strings.
+Edit `./config/config.json` on the host: set `bot.guildId`, supply the token as
+described below, and enable the features you want. Replace example role IDs for
+those features. Keep Discord IDs as strings. `bot.clientId` is optional.
 Then run `bun run start` or `docker compose up -d`.
 
-`joinRoles.duration`, `switchingRoles.duration` and `moderation.warn.expiresAfter`
-are in **days**. `checkInterval` is in **hours** and controls how often expiry
-checks run, not how long roles or warnings last.
+### Configuration
+
+Set `DISCORD_TOKEN` in the environment or in a private `.env` file beside
+`docker-compose.yml`. Both Bun and Compose load it. A nonempty value overrides
+`bot.token`; leave it unset or empty to use the JSON token instead. Never commit
+credentials. The generated file never includes the environment token.
+
+Minimal `config/config.json` with `DISCORD_TOKEN` set (replace the guild ID):
+
+```json
+{
+  "$schema": "../config.schema.json",
+  "bot": { "guildId": "123456789012345678" }
+}
+```
+
+The optional `$schema` line enables editor hints. Existing configuration files
+are not rewritten. Omitted modules and new example modules are **disabled**;
+turn on each desired feature with `enabled: true`. Starting with all features
+disabled removes this application's guild commands during synchronization.
+
+| Setting | Default | Legacy numeric unit |
+| --- | --- | --- |
+| `checkInterval` | `2h` | hours |
+| `joinRoles.duration` | `30d` | days |
+| `switchingRoles.duration` | `30d` | days |
+| `moderation.warn.expiresAfter` | `364d` | days |
+
+Use a positive number or a single duration such as `"30s"`, `"15m"`, `"1.5h"`,
+`"30d"` or `"2w"`. Durations must be at least 1 ms. The polling interval is
+limited to 2,147,483,647 ms (about 24.85 days). An expiry runs on the next check,
+not necessarily at the exact deadline. Existing SQLite deadlines do not change.
+`joinRoles.expires` and `moderation.warn.canExpire` default to true; automatic
+bans and `moderation.exile.stripRoles` default to false.
+
+**When upgrading:** unknown keys, invalid IDs, duplicate roles, conflicting
+assignments and cyclic switches now stop startup. Check the reported field.
+Enabled join, warning and exile features require nonempty role lists. Exile
+also requires `moderation.moderatorRoles`; for admin-only warnings, omit that
+list or set it to `[]`. Do not reuse moderator, warning or exile roles for
+other purposes. A join role can start a switch chain but cannot be a destination.
+`switchingRoles.roles` maps source IDs to nonempty destination lists. Omit
+`switchingRoles.temp` to disable `/updaterole` while keeping scheduled switches.
+If provided, `first` and `second` must match a configured mapping.
+
+Custos validates local settings before opening SQLite. After login it checks
+referenced roles before initializing modules or synchronizing commands. Roles
+the bot assigns or removes must be editable and not managed by an integration.
 
 Warning commands accept configured moderator roles or Discord administrators.
 Exile commands require a configured moderator role. Exile records capture previous

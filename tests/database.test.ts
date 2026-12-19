@@ -106,13 +106,21 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
     if (entry.startsWith("dist/") && !existsSync(script)) continue
     test(`${entry}: first run generates config; wrong guild stops before Discord login`, () => {
         const cwd = mkdtempSync(join(tmpdir(), "custos-start-"))
-        const run = () => Bun.spawnSync([process.execPath, script], { cwd, timeout: 5000 })
+        const run = (token = "") => Bun.spawnSync([process.execPath, script], {
+            cwd, timeout: 5000, env: { ...process.env, DISCORD_TOKEN: token }
+        })
         try {
-            expect(run().exitCode).toBe(1)
+            expect(run("private-placeholder").exitCode).toBe(1)
             const config = join(cwd, "config", "config.json")
             const path = join(cwd, "data", "custos.sqlite")
             const settings = JSON.parse(readFileSync(config, "utf8"))
+            expect(settings.$schema).toBe("../config.schema.json")
+            expect(settings.bot.token).not.toBe("private-placeholder")
             expect(run().exitCode).toBe(1)
+            writeFileSync(config, '{"bot":{"token":"private-placeholder",}}')
+            const malformed = run().stderr.toString()
+            expect(malformed).toContain("invalid JSON")
+            expect(malformed).not.toContain("private-placeholder")
             expect(existsSync(path)).toBe(false)
             openDatabase("other", path).close()
             settings.bot.guildId = "123456789012345678"
@@ -121,6 +129,8 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             const rejected = run()
             expect(rejected.exitCode).toBe(1)
             expect(rejected.stderr.toString()).toContain("Database guild does not match")
+            writeFileSync(config, JSON.stringify({ bot: { guildId: settings.bot.guildId } }))
+            expect(run("private-placeholder").stderr.toString()).toContain("Database guild does not match")
         } finally {
             rmSync(cwd, { recursive: true, force: true })
         }

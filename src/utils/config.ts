@@ -1,25 +1,28 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import configExample from "../../config.example.json"
 import Logger from "./logger"
-import type { DeepReadonly } from "./types/readonly"
+import { parseConfig, type ConfigType } from "./parseConfig"
 
-export type ConfigType = DeepReadonly<typeof configExample>
+export type { ConfigType } from "./parseConfig"
 const CONFIG_PATH = "./config/config.json"
 
 export default function loadConfig(): ConfigType {
 	if (!existsSync(CONFIG_PATH)) {
 		mkdirSync("./config", { recursive: true, mode: 0o700 })
-		writeFileSync(CONFIG_PATH, JSON.stringify(configExample, null, 4) + "\n", { flag: "wx", mode: 0o600 })
-		Logger.error(`Created ${CONFIG_PATH}. Set the Discord token, guild, client and role IDs, then restart Custos.`)
+		const template = { ...configExample, $schema: "../config.schema.json" }
+		writeFileSync(CONFIG_PATH, JSON.stringify(template, null, 4) + "\n", { flag: "wx", mode: 0o600 })
+		Logger.error(`Created ${CONFIG_PATH}. Set bot.guildId and DISCORD_TOKEN or bot.token, configure enabled features, then restart Custos.`)
 		process.exit(1)
 	}
 
 	const file = readFileSync(CONFIG_PATH, "utf8")
 
-	const config = JSON.parse(file) as ConfigType
-	if (!config.bot?.token || config.bot.token === configExample.bot.token ||
-		config.bot.guildId === configExample.bot.guildId || !/^\d{17,20}$/.test(config.bot.guildId)) {
-		throw new Error(`Set bot.token and bot.guildId in ${CONFIG_PATH} before starting Custos.`)
+	let input: unknown
+	try {
+		input = JSON.parse(file.replace(/^\uFEFF/, ""))
+	} catch {
+		// JSON parser messages can include fragments of the bot token.
+		throw new Error(`${CONFIG_PATH}: invalid JSON; check quotes, commas and braces`)
 	}
-	return config
+	return parseConfig(input, process.env.DISCORD_TOKEN)
 }

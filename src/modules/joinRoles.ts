@@ -14,7 +14,7 @@ export abstract class TimedRoles extends BotModule {
     get tasks(): ScheduledTask[] {
         return [{
             name: this.taskName,
-            intervalMs: Math.floor(this.config.checkInterval * 3_600_000),
+            intervalMs: Math.round(this.config.checkInterval * 3_600_000),
             runOnStart: true,
             run: () => this.checkRoles()
         }]

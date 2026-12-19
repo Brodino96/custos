@@ -1,9 +1,9 @@
+import type { Guild, GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
 import { Client } from "discord.js"
-import type { ContextMenuCommandInteraction, Guild, GuildMember, Interaction, Message, PartialGuildMember, Role, Snowflake } from "discord.js"
-import type { BotModuleMethod } from "../utils/types/botmodule"
-import type { ConfigType } from "../utils/config"
 import { tryCatch } from "typecatch"
+import type { ConfigType } from "../utils/config"
 import Logger from "../utils/logger"
+import type { BotModuleMethod } from "../utils/types/botmodule"
 
 export class Bot {
 

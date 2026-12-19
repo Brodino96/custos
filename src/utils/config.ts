@@ -1,8 +1,7 @@
-import type { Snowflake } from "discord.js"
-import type { DeepReadonly } from "./types/readonly"
 import { existsSync, readFileSync } from "fs"
-import Logger from "./logger"
 import configExample from "../../config.example.json"
+import Logger from "./logger"
+import type { DeepReadonly } from "./types/readonly"
 
 export type ConfigType = DeepReadonly<typeof configExample>
 const CONFIG_PATH = "/usr/src/app/config/config.json"

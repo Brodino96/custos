@@ -1,8 +1,8 @@
 import { sql } from "bun"
-import type { ContextMenuCommandInteraction, GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
-import { BotModule } from "./bot"
+import type { GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
 import { tryCatch } from "typecatch"
 import Logger from "../utils/logger"
+import { BotModule } from "./bot"
 
 export default class joinRoles extends BotModule {
 

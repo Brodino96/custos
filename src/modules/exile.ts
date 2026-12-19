@@ -1,10 +1,10 @@
-import { MessageFlags, ApplicationCommandOptionType, ChatInputCommandInteraction, User, ApplicationCommandType } from "discord.js"
-import type { GuildMember, PartialGuildMember, ContextMenuCommandInteraction, Role, Interaction } from "discord.js"
-import { BotModule } from "./bot"
-import Logger from "../utils/logger"
-import Locale from "../utils/locale"
 import { sql } from "bun"
+import type { ContextMenuCommandInteraction, GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
+import { ApplicationCommandType, MessageFlags, User } from "discord.js"
 import { tryCatch } from "typecatch"
+import Locale from "../utils/locale"
+import Logger from "../utils/logger"
+import { BotModule } from "./bot"
 
 export default class Exile extends BotModule {
     

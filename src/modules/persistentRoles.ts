@@ -1,8 +1,8 @@
-import type { ContextMenuCommandInteraction, GuildMember, Interaction, PartialGuildMember } from "discord.js"
-import { BotModule } from "./bot"
 import { sql } from "bun"
+import type { GuildMember, Interaction, PartialGuildMember } from "discord.js"
 import { tryCatch } from "typecatch"
 import Logger from "../utils/logger"
+import { BotModule } from "./bot"
 
 export default class PersistentRoles extends BotModule {
 

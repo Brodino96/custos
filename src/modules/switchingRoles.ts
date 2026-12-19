@@ -1,8 +1,9 @@
-import { type GuildMember, type PartialGuildMember, type ContextMenuCommandInteraction, type Message, type Role, type Snowflake, SlashCommandBuilder, ChatInputCommandInteraction, type Interaction, MessageFlags, AuditLogEvent } from "discord.js"
-import { BotModule } from "./bot"
-import { tryCatch } from "typecatch"
 import { sql } from "bun"
+import type { GuildMember, Interaction, Message, PartialGuildMember, Role, Snowflake } from "discord.js"
+import { AuditLogEvent, ChatInputCommandInteraction, MessageFlags, SlashCommandBuilder } from "discord.js"
+import { tryCatch } from "typecatch"
 import Logger from "../utils/logger"
+import { BotModule } from "./bot"
 
 export default class switchingRoles extends BotModule {
 

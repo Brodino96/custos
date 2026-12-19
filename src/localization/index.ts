@@ -103,8 +103,8 @@ function readLanguage(directory: string, tag: string): Dictionary | undefined {
         const input: unknown = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""))
         if (!isGroup(input)) throw new Error("Invalid dictionary")
         return input
-    } catch {
-        Logger.warn(`Localization: cannot load ${path}; using English fallback`)
+    } catch (error) {
+        Logger.warn(`Cannot load ${path}; using English fallback`, "Localization", error)
         return undefined
     }
 }
@@ -119,12 +119,13 @@ export function loadLanguage(lang: string, directory = "./config/lang"): Transla
             mkdirSync(directory, { recursive: true, mode: 0o700 })
             writeFileSync(temporary, JSON.stringify(defaults, null, 4) + "\n", { flag: "wx", mode: 0o600 })
             renameSync(temporary, join(directory, "en.json"))
-        } catch {
-            Logger.warn("Localization: could not update English reference; continuing with in-memory messages")
+        } catch (error) {
+            Logger.warn("Could not update English reference; continuing with in-memory messages", "Localization", error)
             try { rmSync(temporary, { force: true }) } catch { /* read-only configuration */ }
         }
     }
-    const base = defaults ? validate(defaults, "en", Logger.warn) : reference
+    const warn = (text: string) => Logger.warn(text, "Localization")
+    const base = defaults ? validate(defaults, "en", warn) : reference
     const local = lang === "en" ? undefined : readLanguage(directory, lang)
-    return local ? translator(lang, validate(local, lang, Logger.warn), base) : translator("en", base)
+    return local ? translator(lang, validate(local, lang, warn), base) : translator("en", base)
 }

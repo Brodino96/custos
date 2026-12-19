@@ -68,7 +68,10 @@ export class CommandRegistry {
 	}
 
 	async sync(guild: Guild): Promise<void> {
-		const current = await guild.commands.fetch()
+		const current = await guild.commands.fetch().catch(error => {
+			Logger.error(`Failed to fetch commands for guild ${guild.id}`, "CommandRegistry", error)
+			throw error
+		})
 		const unchanged = current.size === this.commands.size && [...current.values()].every(remote => {
 			const data = this.commands.get(key(remote.type, remote.name))?.data
 			if (!data) return false
@@ -78,28 +81,36 @@ export class CommandRegistry {
 			// Leave description absent for menus: Discord returns an empty string.
 			return remote.equals(data)
 		})
-		if (!unchanged) await guild.commands.set([...this.commands.values()].map(command => command.data))
+		if (!unchanged) {
+			const definitions = [...this.commands.values()].map(command => command.data)
+			await guild.commands.set(definitions).catch(error => {
+				Logger.error(`Failed to set commands for guild ${guild.id}`, "CommandRegistry", error)
+				throw error
+			})
+		}
+		Logger.info(`Synced ${this.commands.size} commands for guild ${guild.id} (${unchanged ? "unchanged" : "updated"})`, "CommandRegistry")
 	}
 
 	async handle(interaction: Interaction): Promise<void> {
 		if (!interaction.guildId || !interaction.isCommand()) return
-		const id = key(interaction.commandType, interaction.commandName)
-		const command = this.commands.get(id)
+		const command = this.commands.get(key(interaction.commandType, interaction.commandName))
 		if (!command) return
+		const id = key(command.data.type, command.data.name)
+		Logger.debug(`Routing command ${id} guild=${interaction.guildId} interaction=${interaction.id}`, "CommandRegistry")
 		if (command.interactive) {
 			// A modal must be the initial response; the handler owns acknowledgement.
 			try {
 				await command.execute(interaction as ChatInputCommandInteraction)
-			} catch {
-				Logger.error(`Failed to execute interactive command ${id}`)
+			} catch (error) {
+				Logger.error(`Failed to execute interactive command ${id}`, "CommandRegistry", error)
 			}
 			return
 		}
 
 		try {
 			await interaction.deferReply({ flags: MessageFlags.Ephemeral })
-		} catch {
-			Logger.error(`Failed to defer command ${id}`)
+		} catch (error) {
+			Logger.error(`Failed to defer command ${id}`, "CommandRegistry", error)
 			return
 		}
 
@@ -107,16 +118,16 @@ export class CommandRegistry {
 		try {
 			// The type in the lookup key pairs this interaction with its handler.
 			content = await (command as Definition<CommandData>).execute(interaction as Interactions[keyof Interactions])
-		} catch {
-			Logger.error(`Failed to execute command ${id}`)
+		} catch (error) {
+			Logger.error(`Failed to execute command ${id}`, "CommandRegistry", error)
 			content = this.t("errors.unexpected")
 			if (!content.trim() || content.length > 2000) content = english("errors.unexpected")
 		}
 
 		try {
 			await interaction.editReply(content)
-		} catch {
-			Logger.error(`Failed to edit reply for command ${id}`)
+		} catch (error) {
+			Logger.error(`Failed to edit reply for command ${id}`, "CommandRegistry", error)
 		}
 	}
 }

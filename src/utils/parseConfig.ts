@@ -1,4 +1,5 @@
 import example from "../../config.example.json"
+import { DiagnosticError } from "./logger"
 import { isLanguageTag } from "../localization"
 import { parseConfigDuration as duration } from "./duration"
 import { validateRoleAssignments } from "./roles"
@@ -24,7 +25,7 @@ export type ConfigType = DeepReadonly<{
 }>
 
 function invalid(path: string, message: string): never {
-    throw new Error(`config.json: ${path}: ${message}`)
+    throw new DiagnosticError(`config.json: ${path}: ${message}`)
 }
 
 function section(input: unknown, path: string, keys?: string[]): Record<string, unknown> {
@@ -85,7 +86,7 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
     const clientId = bot.clientId === undefined ? undefined : snowflake(bot.clientId, "bot.clientId")
     const token = envToken?.trim() || bot.token
     if (typeof token !== "string" || !token.trim() || token.trim() === "PUT-YOUR-DISCORD-BOT-TOKEN-HERE") {
-        throw new Error("Set DISCORD_TOKEN in .env or the environment before starting Custos.")
+        throw new DiagnosticError("Set DISCORD_TOKEN in .env or the environment before starting Custos.")
     }
 
     function roleId(value: unknown, path: string) {

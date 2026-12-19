@@ -26,6 +26,7 @@ export class Scheduler {
         this.tasks.set(name, {
             name, intervalMs: task.intervalMs, runOnStart: task.runOnStart, quiet: task.quiet, run: task.run.bind(task)
         })
+        if (!task.quiet) Logger.debug(`Registered ${name} every ${task.intervalMs} ms`, "Scheduler")
     }
 
     start(): void {
@@ -51,11 +52,11 @@ export class Scheduler {
         try {
             await task.run()
         } catch (error) {
-            Logger.error(`Scheduler: ${task.name} failed: ${error}`)
+            Logger.error(`${task.name} failed`, "Scheduler", error)
         } finally {
             this.active.delete(task.name)
             done.resolve()
-            if (!task.quiet) Logger.info(`Scheduler: ${task.name} finished in ${Math.round(performance.now() - start)} ms`)
+            if (!task.quiet) Logger.debug(`${task.name} finished in ${Math.round(performance.now() - start)} ms`, "Scheduler")
         }
     }
 

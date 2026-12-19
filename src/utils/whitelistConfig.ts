@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import example from "../../whitelist.example.json"
+import { DiagnosticError } from "./logger"
 import schema from "../../whitelist.schema.json"
 import { parseModerationDuration } from "./duration"
 import { isSnowflake, type ConfigType } from "./parseConfig"
@@ -35,7 +36,7 @@ const fieldSchema = schema.definitions.field.properties
 const safeId = new RegExp(fieldSchema.id.pattern)
 
 function invalid(path: string, message: string): never {
-    throw new Error(`${file}: ${path}: ${message}`)
+    throw new DiagnosticError(`${file}: ${path}: ${message}`)
 }
 
 function section(value: unknown, path: string, properties: object): Record<string, unknown> {
@@ -145,14 +146,14 @@ export function loadWhitelistConfig(config: ConfigType): WhitelistConfig {
         mkdirSync("./config", { recursive: true, mode: 0o700 })
         const template = { ...example, $schema: "../whitelist.schema.json" }
         writeFileSync(file, JSON.stringify(template, null, 4) + "\n", { flag: "wx", mode: 0o600 })
-        throw new Error(`Created ${file}. Replace the example role and channel IDs, review the form, then restart Custos.`)
+        throw new DiagnosticError(`Created ${file}. Replace the example role and channel IDs, review the form, then restart Custos.`)
     }
     const contents = readFileSync(file, "utf8")
     let input: unknown
     try {
         input = JSON.parse(contents.replace(/^\uFEFF/, ""))
     } catch {
-        throw new Error(`${file}: invalid JSON; check quotes, commas and braces`)
+        throw new DiagnosticError(`${file}: invalid JSON; check quotes, commas and braces`)
     }
     return parseWhitelist(input, config)
 }

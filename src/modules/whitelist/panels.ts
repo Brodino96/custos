@@ -5,7 +5,7 @@ import {
 import schema from "../../../whitelist.schema.json"
 import type { Bot } from "../../core/bot"
 import type { Application } from "../../database/repositories/whitelist"
-import Logger from "../../utils/logger"
+import Logger, { DiagnosticError } from "../../utils/logger"
 import type { WhitelistConfig } from "../../utils/whitelistConfig"
 
 type Panel = "application" | "review"
@@ -30,8 +30,8 @@ async function checked(operation: string, work: () => Promise<void>) {
         const code = errorCode(error)
         const detail = error instanceof PanelError ? error.message : code == null ? "request failed" : `Discord code ${code}`
         const diagnostic = `Whitelist panels (${operation}): ${detail}`
-        Logger.error(diagnostic)
-        throw Object.assign(new Error(diagnostic), { code })
+        Logger.error(diagnostic, "Whitelist", error instanceof PanelError ? undefined : error)
+        throw Object.assign(new DiagnosticError(diagnostic), { code })
     }
 }
 
@@ -104,8 +104,14 @@ export class WhitelistPanels {
         const refresh = button("wl:refresh", t("whitelist.panel.refresh"))
         if (!app || app.status !== "pending") return panel([{ description: clip(t("whitelist.panel.empty"), 4096) }], refresh)
 
-        const member = await guild.members.fetch(app.userId).catch(() => null)
-        const user = member?.user ?? await client.users.fetch(app.userId).catch(() => null)
+        const member = await guild.members.fetch(app.userId).catch(error => {
+            if (errorCode(error) !== 10007) Logger.warn(`Member lookup failed for application ${app.id}`, "Whitelist", error)
+            return null
+        })
+        const user = member?.user ?? await client.users.fetch(app.userId).catch(error => {
+            if (errorCode(error) !== 10013) Logger.warn(`User lookup failed for application ${app.id}`, "Whitelist", error)
+            return null
+        })
         const date = (ms?: number | null) => ms == null ? "—" : `<t:${Math.floor(ms / 1000)}:F>`
         const header: APIEmbed = {
             title: clip(t("whitelist.panel.review", { id: String(app.id), revision: String(app.revision), count }), 256),
@@ -177,7 +183,9 @@ export class WhitelistPanels {
         const message = await channel.send({ ...payload, flags: MessageFlags.SuppressNotifications })
         store.saveMessage(key, channel.id, message.id)
         if (!message.pinned && message.pin) {
-            await message.pin().catch(() => {})
+            await message.pin().catch(error => {
+                Logger.warn(`Could not pin ${key} panel ${message.id} in channel ${channel.id}`, "Whitelist", error)
+            })
         }
     }
 

@@ -88,23 +88,42 @@ test("busy ticks are skipped per task and concurrent stops drain pending runs", 
 
 test("throws and rejections are logged, timed and retried on later ticks", async () => {
     const errors = spyOn(Logger, "error").mockImplementation(() => undefined)
-    const timing = spyOn(Logger, "info").mockImplementation(() => undefined)
+    const debug = spyOn(Logger, "debug").mockImplementation(() => undefined)
     try {
         let count = 0
+        const sync = new Error("sync")
+        const asyncFailure = new Error("async")
         scheduler.add({ name: "retry", intervalMs: 10, run: () => {
-            if (++count === 1) throw new Error("sync")
-            if (count === 2) return Promise.reject(new Error("async"))
+            if (++count === 1) throw sync
+            if (count === 2) return Promise.reject(asyncFailure)
         } })
         scheduler.start()
         for (let i = 0; i < 3; i++) await advance(10)
         expect(count).toBe(3)
-        expect(errors.mock.calls.map(([text]) => text)).toEqual([
-            expect.stringMatching(/retry.*Error: sync/), expect.stringMatching(/retry.*Error: async/)
+        expect(errors.mock.calls).toEqual([
+            ["retry failed", "Scheduler", sync], ["retry failed", "Scheduler", asyncFailure],
         ])
-        expect(timing).toHaveBeenCalledTimes(3)
-        expect(timing.mock.calls[2]![0]).toMatch(/retry.*\d+ ms/)
+        expect(debug).toHaveBeenCalledTimes(4)
+        expect(debug).toHaveBeenCalledWith("Registered retry every 10 ms", "Scheduler")
+        expect(debug).toHaveBeenCalledWith(expect.stringMatching(/retry.*\d+ ms/), "Scheduler")
     } finally {
         errors.mockRestore()
-        timing.mockRestore()
+        debug.mockRestore()
+    }
+})
+
+test("quiet tasks suppress registration and timing but still report failures", async () => {
+    const debug = spyOn(Logger, "debug").mockImplementation(() => {})
+    const errors = spyOn(Logger, "error").mockImplementation(() => {})
+    try {
+        const failure = new Error("private detail")
+        scheduler.add({ name: "quiet", quiet: true, intervalMs: 10, run: () => { throw failure } })
+        scheduler.start()
+        await advance(10)
+        expect(debug).not.toHaveBeenCalled()
+        expect(errors).toHaveBeenCalledWith("quiet failed", "Scheduler", failure)
+    } finally {
+        debug.mockRestore()
+        errors.mockRestore()
     }
 })

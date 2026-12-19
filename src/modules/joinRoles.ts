@@ -41,7 +41,7 @@ export default class JoinRoles extends BotModule {
             try {
                 await this.bot.withMember(timer.userId, () => this.processTimer(timer, now))
             } catch (error) {
-                Logger.error(`${this.taskName}: ${timer.userId}/${timer.roleId}: ${error}`)
+                Logger.error(`Expiry failed for role ${timer.roleId} and user ${timer.userId}; retry pending`, "JoinRoles", error)
             }
         }
     }
@@ -51,7 +51,10 @@ export default class JoinRoles extends BotModule {
         if (this.bot.restrictsRole(timer.userId, timer.roleId)) return
         const member = await this.bot.guild.members.fetch({ user: timer.userId, force: true })
         if (!member || !this.timers.isCurrent(timer)) return
-        if (member.roles.cache.has(timer.roleId)) await member.roles.remove(timer.roleId)
+        if (member.roles.cache.has(timer.roleId)) {
+            await member.roles.remove(timer.roleId)
+            Logger.debug(`Removed expired role ${timer.roleId} for user ${timer.userId}`, "JoinRoles")
+        }
         this.timers.complete(timer)
     }
 
@@ -70,12 +73,13 @@ export default class JoinRoles extends BotModule {
             try {
                 if (this.bot.restrictsRole(member.id, id) || member.roles.cache.has(id) || this.timers.get(member.id, id)) continue
                 await member.roles.add(id)
+                Logger.debug(`Granted role ${id} to user ${member.id}`, "JoinRoles")
                 if (expires) {
                     const now = Date.now()
                     this.timers.schedule(member.id, id, now, now + Math.round(duration * 86_400_000))
                 }
             } catch (error) {
-                Logger.error(`joinRoles: assigning ${id} to ${member.id}: ${error}`)
+                Logger.error(`Grant or timer setup failed for role ${id} and user ${member.id}`, "JoinRoles", error)
             }
         }
     }

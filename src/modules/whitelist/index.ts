@@ -69,9 +69,11 @@ export default class Whitelist extends BotModule {
 
     private async publish(app: Application) {
         const event = app.status === "pending" ? (app.revision === 1 ? "submitted" : "edited") : app.status
+        const reviewer = app.reviewerId ? ` by reviewer ${app.reviewerId}` : ""
+        Logger.debug(`Application ${app.id} revision ${app.revision} for user ${app.userId} ${event}${reviewer}`, "Whitelist")
         const results = await Promise.allSettled([this.panels.refresh(), this.panels.log(event, app)])
         if (results.every(result => result.status === "fulfilled")) return true
-        Logger.error(`Whitelist: review channel update failed for application ${app.id}`)
+        Logger.error(`Review channel update failed for application ${app.id}`, "Whitelist")
         return false
     }
 
@@ -105,8 +107,8 @@ export default class Whitelist extends BotModule {
             }
             if (applicant && i.isButton()) return await this.player.handle(i)
             await this.review(i)
-        } catch {
-            Logger.error("Whitelist: interaction failed; check the queue before retrying")
+        } catch (error) {
+            Logger.error(`Interaction failed for user ${i.user.id}; check the queue before retrying`, "Whitelist", error)
             const content = this.bot.t("errors.unexpected")
             if (!i.deferred && !i.replied) await i.reply({ ...privacy, content })
             else await i.followUp({ ...privacy, content })

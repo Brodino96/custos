@@ -4,6 +4,12 @@ services:
     restart: "no"
     environment:
       DISCORD_TOKEN: "${DISCORD_TOKEN:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ./config:/usr/src/app/config
       - ./data:/usr/src/app/data

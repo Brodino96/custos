@@ -27,13 +27,16 @@ export default class PersistentRoles extends BotModule {
                 const role = await member.guild.roles.fetch(id)
                 if (!role) {
                     failed = true
-                    Logger.warn(`persistentRoles: Role ${id} not found`)
+                    Logger.warn(`Role ${id} not found for user ${member.id}`, "PersistentRoles")
                     continue
                 }
-                if (!role.managed) await member.roles.add(id, "Restoring persistent roles")
+                if (!role.managed) {
+                    await member.roles.add(id, "Restoring persistent roles")
+                    Logger.debug(`Restored role ${id} for user ${member.id}`, "PersistentRoles")
+                }
             } catch (error) {
                 failed = true
-                Logger.error(`persistentRoles: restoring ${id} for ${member.id}: ${error}`)
+                Logger.error(`Restore failed for role ${id} and user ${member.id}; snapshot retained`, "PersistentRoles", error)
             }
         }
         if (!failed) snapshots.clear(member.id)

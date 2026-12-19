@@ -1,3 +1,5 @@
+import { DiagnosticError } from "./logger"
+
 const units = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }
 
 function milliseconds(value: unknown, scale: number, maximum: number): number | undefined {
@@ -14,7 +16,7 @@ export function parseConfigDuration(value: unknown, path: string, fallback: numb
     const scale = polling ? units.h : units.d
     const ms = milliseconds(value, scale, polling ? 2_147_483_647 : 8_640_000_000_000_000)
     if (ms === undefined) {
-        throw new Error(`config.json: ${path}: expected a positive duration (e.g. 15m, 2h, 30d)${polling ? " up to 2147483647ms" : ""}`)
+        throw new DiagnosticError(`config.json: ${path}: expected a positive duration (e.g. 15m, 2h, 30d)${polling ? " up to 2147483647ms" : ""}`)
     }
     return ms / scale
 }

@@ -1,6 +1,6 @@
 import type { GuildMember, PartialGuildMember } from "discord.js"
 import type { Bot } from "../../core/bot"
-import Logger from "../../utils/logger"
+import Logger, { DiagnosticError } from "../../utils/logger"
 import type { WhitelistConfig } from "../../utils/whitelistConfig"
 
 export class WhitelistRoles {
@@ -14,12 +14,12 @@ export class WhitelistRoles {
         const { staffRoles, probationRoleId, fullRoleId } = this.settings
         const guild = this.bot.guild
         const roles = await guild.roles.fetch()
-        if (probationRoleId === fullRoleId) throw new Error("Whitelist tiers require different roles")
+        if (probationRoleId === fullRoleId) throw new DiagnosticError("Whitelist tiers require different roles")
         for (const id of [...staffRoles, probationRoleId, fullRoleId]) {
             const role = roles.get(id)
-            if (!role || id === guild.id) throw new Error(`Invalid whitelist role ${id} in guild ${guild.id}`)
+            if (!role || id === guild.id) throw new DiagnosticError(`Invalid whitelist role ${id} in guild ${guild.id}`)
             if ((id === probationRoleId || id === fullRoleId) && (role.managed || !role.editable)) {
-                throw new Error(`Whitelist role ${id} is not editable`)
+                throw new DiagnosticError(`Whitelist role ${id} is not editable`)
             }
         }
 
@@ -142,6 +142,7 @@ export class WhitelistRoles {
             if (!row) return false
             if (row.pausedAt !== null) whitelist.resume(userId, now)
             const full = row.tier === "full" || whitelist.promote(userId, now)
+            if (full && row.tier !== "full") Logger.debug(`Promoted user ${userId} to full membership (role ${fullRoleId})`, "Whitelist")
             const target = full ? fullRoleId : probationRoleId
             const other = full ? probationRoleId : fullRoleId
             const grant = !member.roles.cache.has(target)
@@ -150,14 +151,18 @@ export class WhitelistRoles {
                 if (grant) {
                     if (this.activeExile(userId) || this.bot.restrictsRole(userId, target)) return true
                     await member.roles.add(target)
+                    Logger.debug(`Granted role ${target} to user ${userId}`, "Whitelist")
                 }
-                if (member.roles.cache.has(other)) await member.roles.remove(other)
+                if (member.roles.cache.has(other)) {
+                    await member.roles.remove(other)
+                    Logger.debug(`Removed role ${other} for user ${userId}`, "Whitelist")
+                }
             }
             whitelist.synced(userId)
             return false
         } catch (error) {
             const absent = error && typeof error === "object" && "code" in error && error.code === 10007
-            if (!absent) Logger.error(`whitelist: role sync for ${userId}: ${error}`)
+            if (!absent) Logger.error(`Role sync failed for user ${userId} (roles ${probationRoleId}, ${fullRoleId})`, "Whitelist", error)
             if (absent) {
                 this.absent.add(userId)
                 this.legacyLookups.delete(userId)
@@ -165,6 +170,7 @@ export class WhitelistRoles {
             if (!whitelist.membership(userId)) return false
             if (absent || this.activeExile(userId)) return this.suspend(userId)
             whitelist.markPending(userId)
+            Logger.debug(`Role sync queued for retry for user ${userId}`, "Whitelist")
             return true
         }
     }

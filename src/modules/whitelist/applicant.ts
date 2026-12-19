@@ -5,6 +5,7 @@ import {
 } from "discord.js"
 import type { Bot } from "../../core/bot"
 import type { Application } from "../../database/repositories/whitelist"
+import Logger from "../../utils/logger"
 import type { WhitelistConfig } from "../../utils/whitelistConfig"
 
 type Interaction = ButtonInteraction | ModalSubmitInteraction | ChatInputCommandInteraction
@@ -169,7 +170,10 @@ export class Applicant {
                     answers[field.id] = value.trim()
                 }
                 if (field.required && !answers[field.id]) return null
-            } catch { return null } // Missing or mismatched component.
+            } catch (error) {
+                Logger.debug(`Could not read form component for user ${i.user.id}`, "Whitelist", error)
+                return null
+            }
         }
         return answers
     }

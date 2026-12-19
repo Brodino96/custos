@@ -225,7 +225,7 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
     test(`${entry}: first run generates config, honors English overrides; wrong guild stops before Discord login`, () => {
         const cwd = mkdtempSync(join(tmpdir(), "custos-start-"))
         const run = (token = "") => Bun.spawnSync([process.execPath, script], {
-            cwd, timeout: 5000, env: { ...process.env, DISCORD_TOKEN: token }
+            cwd, timeout: 5000, env: { ...process.env, LOG_LEVEL: "debug", DISCORD_TOKEN: token }
         })
         try {
             const first = run("private-placeholder")
@@ -235,7 +235,8 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             const message = "Created {path}. Set bot.guildId, set DISCORD_TOKEN in .env or your environment, configure enabled features, then restart Custos."
             const template = readFileSync(language, "utf8")
             expect(JSON.stringify(JSON.parse(template))).toContain(message)
-            expect(first.stdout.toString()).toContain(message.replace("{path}", "./config/config.json"))
+            expect(first.stderr.toString()).toContain(message.replace("{path}", "./config/config.json"))
+            expect(first.stderr.toString()).toContain("FATAL [Config]")
             const path = join(cwd, "data", "custos.sqlite")
             const settings = JSON.parse(readFileSync(config, "utf8"))
             expect(settings).toEqual({ ...example, lang: "en", $schema: "../config.schema.json" })
@@ -248,7 +249,7 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             writeFileSync(language, template.replace(message, custom))
             const overridden = run()
             expect(overridden.exitCode).toBe(1)
-            expect(overridden.stdout.toString()).toContain("Please configure ./config/config.json before restarting.")
+            expect(overridden.stderr.toString()).toContain("Please configure ./config/config.json before restarting.")
             expect(readFileSync(language, "utf8")).toContain(custom)
             expect(existsSync(path)).toBe(false)
             expect(run().exitCode).toBe(1)
@@ -282,7 +283,11 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             writeFileSync(config, JSON.stringify(settings))
             const rejected = run()
             expect(rejected.exitCode).toBe(1)
-            expect(rejected.stdout.toString()).toMatch(/it: \d+ missing or invalid messages/)
+            expect(rejected.stderr.toString()).toMatch(/it: \d+ missing or invalid messages/)
+            expect(rejected.stdout.toString()).toContain("DEBUG [Config]")
+            expect(rejected.stderr.toString()).toContain("FATAL [Database]")
+            expect(rejected.stderr.toString()).not.toContain(" at ")
+            expect(rejected.stdout.toString() + rejected.stderr.toString()).not.toContain("not-a-real-token")
             expect(readFileSync(italian, "utf8")).toBe(partial)
             expect(rejected.stderr.toString()).toContain("Database guild does not match")
             writeFileSync(config, JSON.stringify({ bot: { guildId: settings.bot.guildId } }))

@@ -11,6 +11,7 @@ backups
 **/*-journal
 .env
 .env.*
+*.log
 node_modules
 dist
 .gitignore

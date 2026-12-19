@@ -10,7 +10,7 @@ import type { Command } from "../../core/commandRegistry"
 import type { CaseRow } from "../../database/repositories/cases"
 import { english, type Translate } from "../../localization"
 import { parseModerationDuration } from "../../utils/duration"
-import Logger from "../../utils/logger"
+import Logger, { DiagnosticError } from "../../utils/logger"
 import { ModerationError } from "./service"
 import type { ModerationService } from "./service"
 
@@ -77,8 +77,11 @@ export class ModerationInteractions {
         }
     }
 
-    private readonly failure = (error: unknown) => message(this.t("moderation.errors.title"),
-        error instanceof ModerationError ? error.message : this.t("moderation.errors.unexpected"))
+    private readonly failure = (error: unknown) => {
+        if (!(error instanceof ModerationError)) Logger.error(`${this.kind} interaction failed`, "Moderation", error)
+        return message(this.t("moderation.errors.title"),
+            error instanceof ModerationError ? error.message : this.t("moderation.errors.unexpected"))
+    }
 
     private stale() {
         return message(this.t("moderation.errors.unavailable"), this.t("moderation.errors.stale"))
@@ -235,7 +238,7 @@ export class ModerationInteractions {
             const channel = await i.guild?.channels.fetch(id)
             if (!channel || channel.guildId !== i.guildId ||
                 (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildAnnouncement)) {
-                throw new Error("Invalid announcement destination")
+                throw new DiagnosticError("Expected a text or announcement channel in the configured guild")
             }
             // Only share the explicitly advertised fields, never the private moderator receipt.
             await channel.send({
@@ -249,8 +252,8 @@ export class ModerationInteractions {
                 }],
             })
             return this.t("moderation.announcement.sent", { channel: `<#${id}>` })
-        } catch {
-            Logger.error(`Could not confirm announcement for ${this.label(row.id)} in channel ${id}`)
+        } catch (error) {
+            Logger.error(`Could not confirm announcement for ${this.label(row.id)} in channel ${id}`, "Moderation", error)
             return this.t("moderation.announcement.failed", { channelId: id })
         }
     }

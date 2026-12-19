@@ -1,5 +1,6 @@
 import type { GuildMember } from "discord.js"
 import type { Bot } from "../core/bot"
+import Logger from "../utils/logger"
 import { ModerationService } from "./moderation/service"
 
 export default class Exile extends ModerationService {
@@ -44,6 +45,7 @@ export default class Exile extends ModerationService {
             try {
                 await this.change(member, this.marker, active)
             } catch (error) {
+                Logger.debug(`Exile marker ${this.marker} failed for user ${member.id}`, "Moderation", error)
                 failures.push(error)
             }
         }
@@ -59,9 +61,10 @@ export default class Exile extends ModerationService {
                 }
                 this.exiles.restored(member.id, id)
             } catch (error) {
+                Logger.debug(`Exile role ${id} failed for user ${member.id}`, "Moderation", error)
                 failures.push(error)
             }
         }
-        if (failures.length) throw new AggregateError(failures, failures.join("; "))
+        if (failures.length) throw new AggregateError(failures, "Exile role sync failed")
     }
 }

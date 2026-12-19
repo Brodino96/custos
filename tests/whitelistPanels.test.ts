@@ -3,7 +3,7 @@ import { ChannelType, ComponentType, MessageFlags, type APIEmbed } from "discord
 import type { Bot } from "../src/core/bot"
 import type { Application } from "../src/database/repositories/whitelist"
 import { WhitelistPanels } from "../src/modules/whitelist/panels"
-import Logger from "../src/utils/logger"
+import Logger, { DiagnosticError } from "../src/utils/logger"
 import type { WhitelistConfig } from "../src/utils/whitelistConfig"
 
 type Payload = {
@@ -287,13 +287,14 @@ test("missing old channels or messages are harmless; failed cleanup keeps the ol
 
 test("startup, edits and audit failures expose only safe diagnostics, not Discord request bodies", async () => {
     const { panels, staff, app } = fixture()
-    const fail = async () => { throw Object.assign(new Error("private detail"), {
+    const original = Object.assign(new Error("private detail"), {
         code: 50035, requestBody: { json: app.answers }, rawError: "private detail", cause: new Error("private cause"),
-    }) }
+    })
+    const fail = async () => { throw original }
     const logger = spyOn(Logger, "error").mockImplementation(() => {})
     async function safe(result: Promise<void>) {
         const error = await result.catch(err => err)
-        expect(error).toBeInstanceOf(Error)
+        expect(error).toBeInstanceOf(DiagnosticError)
         expect(error.code).toBe(50035)
         expect(error.message).toContain("50035")
         expect(Bun.inspect(error) + JSON.stringify(error)).not.toMatch(/requestBody|secret|private|rawError/)
@@ -309,7 +310,9 @@ test("startup, edits and audit failures expose only safe diagnostics, not Discor
         staff.state.beforeSend = fail
         await safe(panels.log("submitted", app))
         expect(logger).toHaveBeenCalledTimes(3)
-        for (const [text] of logger.mock.calls) {
+        for (const [text, scope, error] of logger.mock.calls) {
+            expect(scope).toBe("Whitelist")
+            expect(error).toBe(original)
             expect(text).toContain("50035")
             expect(text).not.toMatch(/requestBody|secret|private|rawError/)
         }

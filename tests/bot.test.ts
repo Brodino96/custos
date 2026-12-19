@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { ApplicationCommandType, Events, type Client, type Interaction } from "discord.js"
 import { example } from "./fixtures"
@@ -6,6 +6,7 @@ import { Bot } from "../src/core/bot"
 import { BotModule } from "../src/core/module"
 import { openDatabase } from "../src/database/database"
 import PersistentRoles from "../src/modules/persistentRoles"
+import Logger from "../src/utils/logger"
 
 function setup(config = example) {
     const log: string[] = []
@@ -26,6 +27,51 @@ function setup(config = example) {
     db.close = () => { close(); log.push("close") }
     return { bot: new Bot(config, db, client as unknown as Client), client, guild, log }
 }
+
+test("Discord diagnostics use only routing metadata and detach on shutdown", async () => {
+    const { bot, guild, client } = setup()
+    const info = spyOn(Logger, "info").mockImplementation(() => {})
+    const debug = spyOn(Logger, "debug").mockImplementation(() => {})
+    const warn = spyOn(Logger, "warn").mockImplementation(() => {})
+    const errors = spyOn(Logger, "error").mockImplementation(() => {})
+    try {
+        const failure = new Error("private detail")
+        Object.assign(guild, { name: "private guild" })
+        Object.assign(client, { user: { tag: "private tag" } })
+        client.login = async () => {
+            client.emit(Events.Error, failure)
+            client.emit(Events.ShardError, failure, 2)
+        }
+        bot.addModule(class Feature extends BotModule {})
+        await bot.init()
+        client.emit(Events.ShardDisconnect, { code: 1006, reason: "private reason" }, 2)
+        client.emit(Events.ShardReconnecting, 2)
+        client.emit(Events.ShardResume, 2, 4)
+        client.emit(Events.InteractionCreate, {
+            guildId: guild.id, id: "42", type: 3, customId: "private id", token: "private token",
+            isCommand: () => false, isModalSubmit: () => false, isButton: () => true,
+        })
+        await bot.shutdown()
+        expect(client.eventNames()).toEqual([])
+        expect(errors).toHaveBeenCalledWith("Discord client error", "Bot", failure)
+        expect(errors).toHaveBeenCalledWith("Shard 2 error", "Bot", failure)
+        expect(warn.mock.calls).toEqual([["Shard 2 disconnected (code 1006)", "Bot"]])
+        expect(info).toHaveBeenCalledWith(`Starting for guild ${guild.id}; enabled modules: Feature`, "Bot")
+        expect(info).toHaveBeenCalledWith("Connected to Discord", "Bot")
+        expect(info).toHaveBeenCalledWith(`Synced 0 commands for guild ${guild.id} (unchanged)`, "CommandRegistry")
+        expect(info).toHaveBeenCalledWith(`Ready for guild ${guild.id}`, "Bot")
+        expect(info).toHaveBeenCalledWith("Shard 2 reconnecting", "Bot")
+        expect(info).toHaveBeenCalledWith("Shard 2 resumed (4 events replayed)", "Bot")
+        expect(debug).toHaveBeenCalledWith(`Routing interactionCreate interaction=42 type=3 guild=${guild.id}`, "Bot")
+        expect(JSON.stringify([info.mock.calls, debug.mock.calls])).not.toContain("private")
+    } finally {
+        info.mockRestore()
+        debug.mockRestore()
+        warn.mockRestore()
+        errors.mockRestore()
+        await bot.shutdown()
+    }
+})
 
 test("member operations serialize per user, survive rejection and drain on shutdown", async () => {
     const { bot, log } = setup()
@@ -109,12 +155,13 @@ test("departure snapshots see live role owners before cleanup even if registered
 test("invalid guild roles abort startup before module initialization or command synchronization", async () => {
     const config = structuredClone(example)
     config.joinRoles.enabled = true
-    const { bot, guild, log } = setup(config)
+    const { bot, guild, log, client } = setup(config)
     Object.assign(guild, { roles: { fetch: async () => new Map() } })
     guild.commands.fetch = async () => { log.push("fetch commands"); return new Map() }
     bot.addModule(class extends BotModule { init() { log.push("init") } })
     await expect(bot.init()).rejects.toThrow("joinRoles.roles[0]")
     await bot.shutdown()
+    expect(client.eventNames()).toEqual([])
     expect(log).toEqual(["login", "destroy", "close"])
 })
 

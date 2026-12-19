@@ -9,7 +9,7 @@ import Logger from "../src/utils/logger"
 
 function request(commandType = Type.User, commandName = "inspect") {
 	const input = {
-		guildId: "1", commandType, commandName,
+		guildId: "1", id: "42", commandType, commandName,
 		isCommand: () => true,
 		deferReply: mock(async () => {}),
 		editReply: mock(async (_content: string) => {}),
@@ -81,6 +81,21 @@ test("routes by type and name with contextually typed handlers", async () => {
 	}
 })
 
+test("routing logs only registered command names and IDs", async () => {
+	const debug = spyOn(Logger, "debug").mockImplementation(() => {})
+	try {
+		const registry = new CommandRegistry()
+		registry.add({ data: slash, execute })
+		const { input, interaction } = request(Type.ChatInput)
+		Object.assign(input, { options: { query: "private argument" }, token: "private token" })
+		await registry.handle(interaction)
+		await registry.handle(request(Type.ChatInput, "private name").interaction)
+		expect(debug.mock.calls).toEqual([[`Routing command ${Type.ChatInput}:inspect guild=1 interaction=42`, "CommandRegistry"]])
+	} finally {
+		debug.mockRestore()
+	}
+})
+
 test("ignores DMs, unrelated interactions, unknown names and wrong types", async () => {
 	const registry = new CommandRegistry()
 	const execute = mock(async () => "unexpected")
@@ -125,11 +140,12 @@ test("handler failures localize only the public reply and respect Discord's limi
 		for (const unexpected of ["Errore imprevisto.", "a".repeat(2000), "a".repeat(2001)]) {
 			const registry = new CommandRegistry(createTranslator("it", { errors: { unexpected } }))
 			const { input, interaction } = request()
-			registry.add({ data: user, execute: async () => { throw new Error("private detail") } })
+			const error = new Error("private detail")
+			registry.add({ data: user, execute: async () => { throw error } })
 			await registry.handle(interaction)
 			expect(input.editReply).toHaveBeenCalledWith(unexpected.length <= 2000
 				? unexpected : "An error occurred while processing the command.")
-			expect(log).toHaveBeenCalledWith(`Failed to execute command ${Type.User}:inspect`)
+			expect(log).toHaveBeenCalledWith(`Failed to execute command ${Type.User}:inspect`, "CommandRegistry", error)
 		}
 	} finally {
 		log.mockRestore()
@@ -151,7 +167,7 @@ for (const failure of ["defer", "handler", "edit", "handler and edit"]) {
 			})
 			registry.add({ data: user, execute })
 			await registry.handle(interaction)
-			expect(log).toHaveBeenCalled()
+			expect(log).toHaveBeenCalledWith(expect.stringContaining("inspect"), "CommandRegistry", error)
 			expect(input.deferReply).toHaveBeenCalledTimes(1)
 			expect(execute).toHaveBeenCalledTimes(failure === "defer" ? 0 : 1)
 			expect(input.editReply).toHaveBeenCalledTimes(failure === "defer" ? 0 : 1)
@@ -176,7 +192,7 @@ function remote(data: Command["data"]): ApplicationCommand {
 function guildWith(...commands: ApplicationCommand[]) {
 	const fetch = mock(async () => new Map(commands.entries()))
 	const set = mock(async (_data: Command["data"][]) => {})
-	return { guild: { commands: { fetch, set } } as unknown as Guild, fetch, set }
+	return { guild: { id: "1", commands: { fetch, set } } as unknown as Guild, fetch, set }
 }
 
 const execute = async () => "ok"
@@ -236,12 +252,22 @@ test("nested options preserve defaults without masking changes", async () => {
 	}
 })
 
-test("a failed guild fetch propagates without overwriting commands", async () => {
-	const { guild, fetch, set } = guildWith()
-	fetch.mockRejectedValue(new Error("offline"))
-	await expect(new CommandRegistry().sync(guild)).rejects.toThrow("offline")
-	expect(set).not.toHaveBeenCalled()
-})
+for (const operation of ["fetch", "set"] as const) {
+	test(`command ${operation} failures are logged separately and propagate without retries`, async () => {
+		const log = spyOn(Logger, "error").mockImplementation(() => {})
+		try {
+			const rest = guildWith(remote(user))
+			const error = new Error("offline")
+			rest[operation].mockRejectedValue(error)
+			await expect(new CommandRegistry().sync(rest.guild)).rejects.toBe(error)
+			expect(log).toHaveBeenCalledWith(`Failed to ${operation} commands for guild 1`, "CommandRegistry", error)
+			expect(rest.fetch).toHaveBeenCalledTimes(1)
+			expect(rest.set).toHaveBeenCalledTimes(operation === "fetch" ? 0 : 1)
+		} finally {
+			log.mockRestore()
+		}
+	})
+}
 
 test("disabling every command clears stale guild commands but leaves an empty guild alone", async () => {
 	const registry = new CommandRegistry()

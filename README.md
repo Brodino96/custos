@@ -36,6 +36,35 @@ described below, and enable the features you want. Replace example role IDs for
 those features. Keep Discord IDs as strings. A client ID is not needed.
 Then run `bun run start` or `docker compose up -d`.
 
+### Troubleshooting with logs
+
+Custos writes timestamped, single-line diagnostics to the terminal. The default
+`LOG_LEVEL=info` shows startup, command synchronization, connection changes,
+warnings and failures. Add `LOG_LEVEL=debug` to `.env` and restart to trace
+commands, Discord events, scheduled work, case and application IDs, role changes
+and retries. Return to `info` after reproducing the issue. Levels in order of
+increasing severity are `debug`, `info`, `warn`, `error`, `fatal`. Invalid values
+fall back to `info` with a warning. No change to `config.json` is needed.
+
+For native runs, use `bun run start` and watch the terminal. In PowerShell,
+capture both streams with `bun run start 2>&1 | Tee-Object -FilePath custos.log`.
+For Compose, recreate the service to pick up `.env` changes, then follow it:
+
+```sh
+docker compose up -d --build --force-recreate custos
+docker compose logs --since 15m --follow custos
+```
+
+Times are UTC. Warnings and errors use stderr, other messages use stdout.
+Search for the relevant scope (for example `[Whitelist]`), then follow the same
+member, role, case or application ID. Discord error `50013` means missing
+permissions; for role operations check Manage Roles and the bot's highest role.
+Unexpected errors show a source location when available, with additional frames
+at `debug`. Raw Discord error payloads, submitted answers, notes and reasons are
+not printed. Logs still contain Discord IDs; redact those before sharing.
+Custos doesn't create log files itself. Compose uses Docker's rotating `local`
+driver (three 10 MB files per container). Save logs before replacing a container.
+
 ### Configuration
 
 Set `DISCORD_TOKEN` in the environment or in a private `.env` file beside

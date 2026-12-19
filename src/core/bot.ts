@@ -72,13 +72,21 @@ export class Bot {
     }
 
     private async start() {
+        const enabled = this.modules.map(module => module.constructor.name || "anonymous")
+        Logger.info(`Starting for guild ${this.config.bot.guildId}; enabled modules: ${enabled.join(", ") || "none"}`, "Bot")
+        this.client.on(Events.Error, this.clientError)
+        this.client.on(Events.ShardError, this.shardError)
+        this.client.on(Events.ShardDisconnect, this.disconnected)
+        this.client.on(Events.ShardReconnecting, this.reconnecting)
         await this.client.login(this.config.bot.token)
         if (this.stopping) return
+        Logger.info("Connected to Discord", "Bot")
         this.server = await this.client.guilds.fetch(this.config.bot.guildId)
         if (this.stopping) return
         await validateGuildRoles(this.config, this.server)
         for (const module of this.modules) {
             if (this.stopping) return
+            Logger.debug(`Initializing ${module.constructor.name || "anonymous"}`, "Bot")
             this.initialized.push(module)
             await module.init?.()
             for (const command of module.commands ?? []) this.commands.add(command)
@@ -93,41 +101,54 @@ export class Bot {
         this.client.on(Events.GuildMemberAvailable, this.available)
         this.client.on(Events.InteractionCreate, this.interaction)
         this.client.on(Events.MessageDelete, this.deleted)
-        this.client.on(Events.ShardResume, this.reconnect)
-        this.client.on(Events.ShardReady, this.reconnect)
+        this.client.on(Events.ShardResume, this.resumed)
+        this.client.on(Events.ShardReady, this.shardReady)
         this.scheduler.start()
-        Logger.success(`Bot ready! Logged in as ${this.client.user?.tag}`)
+        Logger.info(`Ready for guild ${this.guild.id}`, "Bot")
     }
 
     private readonly joined = (member: GuildMember) =>
-        this.track(member.guild.id, () => this.dispatch(module => module.memberJoined?.(member)))
+        this.track(member.guild.id, `guildMemberAdd member=${member.id}`, () => this.dispatch(module => module.memberJoined?.(member)))
     private readonly left = (member: GuildMember | PartialGuildMember) =>
-        this.track(member.guild.id, async () => {
+        this.track(member.guild.id, `guildMemberRemove member=${member.id}`, async () => {
             await this.dispatch(module => { if (module.snapshotBeforeLeave) return module.memberLeft?.(member) })
             await this.dispatch(module => { if (!module.snapshotBeforeLeave) return module.memberLeft?.(member) })
         })
     private readonly available = (member: GuildMember | PartialGuildMember) =>
-        this.track(member.guild.id, async () => {
+        this.track(member.guild.id, `guildMemberAvailable member=${member.id}`, async () => {
             const current = member.partial ? await member.fetch() : member
             await this.dispatch(module => module.memberAvailable?.(current))
         })
     private readonly updated = (before: GuildMember | PartialGuildMember, after: GuildMember) =>
-        this.track(after.guild.id, () => this.dispatch(module => module.memberUpdated?.(before, after)))
+        this.track(after.guild.id, `guildMemberUpdate member=${after.id}`, () => this.dispatch(module => module.memberUpdated?.(before, after)))
     private readonly interaction = (interaction: Interaction) =>
-        this.track(interaction.guildId, async () => {
+        this.track(interaction.guildId, `interactionCreate interaction=${interaction.id} type=${interaction.type}`, async () => {
             if (interaction.isCommand()) return this.commands.handle(interaction)
             if (interaction.isModalSubmit() || interaction.isButton() || interaction.isAnySelectMenu()) {
                 await this.dispatch(module => module.handleInteraction?.(interaction))
             }
         })
-    private readonly reconnect = () =>
-        this.track(this.config.bot.guildId, () => this.dispatch(module => module.reconnect?.()))
-    private readonly deleted = (message: Message | PartialMessage) =>
-        this.track(message.guildId, () => this.dispatch(module => module.messageDeleted?.(message.id, message.channelId)))
+    private readonly clientError = (error: Error) => Logger.error("Discord client error", "Bot", error)
+    private readonly shardError = (error: Error, id: number) => Logger.error(`Shard ${id} error`, "Bot", error)
+    private readonly disconnected = (event: { code: number }, id: number) =>
+        Logger.warn(`Shard ${id} disconnected (code ${event.code})`, "Bot")
+    private readonly reconnecting = (id: number) => Logger.info(`Shard ${id} reconnecting`, "Bot")
+    private readonly resumed = (id: number, replayed: number) => this.reconnect(`Shard ${id} resumed (${replayed} events replayed)`)
+    private readonly shardReady = (id: number) => this.reconnect(`Shard ${id} ready`)
 
-    private track(guildId: string | null, work: () => Promise<void>) {
+    private reconnect(message: string) {
+        Logger.info(message, "Bot")
+        this.track(this.config.bot.guildId, "reconnect", () => this.dispatch(module => module.reconnect?.()))
+    }
+
+    private readonly deleted = (message: Message | PartialMessage) =>
+        this.track(message.guildId, `messageDelete message=${message.id} channel=${message.channelId}`,
+            () => this.dispatch(module => module.messageDeleted?.(message.id, message.channelId)))
+
+    private track(guildId: string | null, event: string, work: () => Promise<void>) {
         if (this.stopping || guildId !== this.config.bot.guildId) return
-        const job = Promise.resolve().then(work).catch(error => Logger.error(`Discord event: ${error}`))
+        Logger.debug(`Routing ${event} guild=${guildId}`, "Bot")
+        const job = Promise.resolve().then(work).catch(error => Logger.error(`Failed to handle ${event}`, "Bot", error))
         this.pending.add(job)
         void job.finally(() => this.pending.delete(job))
     }
@@ -137,7 +158,7 @@ export class Bot {
             try {
                 await handle(module)
             } catch (error) {
-                Logger.error(`${module.constructor.name}: ${error}`)
+                Logger.error(`${module.constructor.name} event handler failed`, "Bot", error)
             }
         }
     }
@@ -153,8 +174,10 @@ export class Bot {
         this.client.off(Events.GuildMemberAvailable, this.available)
         this.client.off(Events.InteractionCreate, this.interaction)
         this.client.off(Events.MessageDelete, this.deleted)
-        this.client.off(Events.ShardResume, this.reconnect)
-        this.client.off(Events.ShardReady, this.reconnect)
+        this.client.off(Events.ShardResume, this.resumed)
+        this.client.off(Events.ShardReady, this.shardReady)
+        this.client.off(Events.ShardDisconnect, this.disconnected)
+        this.client.off(Events.ShardReconnecting, this.reconnecting)
         // Startup errors are reported by the caller. Dispose even partially initialized modules.
         await Promise.allSettled([this.startup, this.scheduler.stop(), ...this.pending])
         await Promise.all(this.memberQueues.values())
@@ -162,12 +185,14 @@ export class Bot {
             try {
                 await module.shutdown?.()
             } catch (error) {
-                Logger.error(`${module.constructor.name} shutdown: ${error}`)
+                Logger.error(`${module.constructor.name} shutdown failed`, "Bot", error)
             }
         }
         try {
             await this.client.destroy()
         } finally {
+            this.client.off(Events.Error, this.clientError)
+            this.client.off(Events.ShardError, this.shardError)
             this.db.close()
         }
     }

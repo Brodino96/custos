@@ -4,7 +4,7 @@ import { BotModule } from "../../core/module"
 import type { ScheduledTask } from "../../core/scheduler"
 import type { CasesRepository } from "../../database/repositories/cases"
 import { english, type TranslationKey } from "../../localization"
-import Logger from "../../utils/logger"
+import Logger, { DiagnosticError } from "../../utils/logger"
 import { ModerationInteractions } from "./interactions"
 
 /** Only these deliberately user-facing errors may be copied to an interaction. */
@@ -69,6 +69,7 @@ export abstract class ModerationService extends BotModule {
             this.cases.expireUser(userId, now)
             const row = this.cases.add(userId, actorId, reason.trim(), durationMs === null ? null : now + durationMs, this.snapshot(member), now)
             if (!row) throw this.error("errors.activeExile")
+            Logger.debug(`Added ${this.kind} case ${row.id} for user ${userId} by ${actorId}`, "Moderation")
             return { row, pending: await this.sync(userId, member) }
         })
     }
@@ -80,6 +81,7 @@ export abstract class ModerationService extends BotModule {
             this.cases.expireUser(userId, now)
             const row = this.cases.end(userId, id, actorId, now)
             if (!row) throw this.error("errors.inactiveCase")
+            Logger.debug(`Removed ${this.kind} case ${row.id} for user ${userId} by ${actorId}`, "Moderation")
             return { row, pending: await this.sync(userId, member) }
         })
     }
@@ -96,7 +98,7 @@ export abstract class ModerationService extends BotModule {
             return false
         } catch (error) {
             if (typeof error === "object" && error && "code" in error && error.code === 10007) this.absent.add(userId)
-            else Logger.error(`${this.kind}: role sync pending for ${userId}: ${error}`)
+            else Logger.error(`${this.kind} role sync failed for user ${userId}; retry pending`, "Moderation", error)
             return true
         }
     }
@@ -104,10 +106,11 @@ export abstract class ModerationService extends BotModule {
     protected async change(member: GuildMember, id: string, grant: boolean) {
         if (member.roles.cache.has(id) === grant) return
         if (!this.bot.permissions.canManageRoles(member) || !member.guild.roles.cache.get(id)?.editable) {
-            throw new Error(`Cannot edit role ${id}`)
+            throw new DiagnosticError(`Cannot edit role ${id}`)
         }
         if (grant) await member.roles.add(id, `Custos: ${this.kind}`)
         else await member.roles.remove(id, `Custos: ${this.kind}`)
+        Logger.debug(`${this.kind}: ${grant ? "granted" : "removed"} role ${id} for user ${member.id}`, "Moderation")
     }
 
     memberJoined(member: GuildMember) { return this.memberAvailable(member, true) }
@@ -123,11 +126,14 @@ export abstract class ModerationService extends BotModule {
         })
     }
 
-    private async reconcile(ids: Iterable<string>, now: number) {
+    private async reconcile(ids: Iterable<string>, now: number, source: "sweep" | "expiry" | "retry" = "sweep") {
         for (const id of ids) {
             await this.bot.withMember(id, async () => {
                 this.cases.expireUser(id, now)
-                if (!this.absent.has(id)) await this.sync(id)
+                if (source === "expiry") Logger.debug(`Processed ${this.kind} case expiry for user ${id}`, "Moderation")
+                if (this.absent.has(id)) return
+                const pending = await this.sync(id)
+                if (pending && source === "retry") Logger.debug(`${this.kind} role retry still pending for user ${id}`, "Moderation")
             })
         }
     }
@@ -145,10 +151,10 @@ export abstract class ModerationService extends BotModule {
                 runOnStart: true, run: () => this.checkRoles() },
             { name: `${this.kind}.expire`, intervalMs: 1000, quiet: true, run: () => {
                 const now = Date.now()
-                return this.reconcile(this.cases.dueUsers(now), now)
+                return this.reconcile(this.cases.dueUsers(now), now, "expiry")
             } },
             { name: `${this.kind}.retry`, intervalMs: 30_000, quiet: true,
-                run: () => this.reconcile(this.cases.pendingUsers(), Date.now()) },
+                run: () => this.reconcile(this.cases.pendingUsers(), Date.now(), "retry") },
         ]
     }
 }

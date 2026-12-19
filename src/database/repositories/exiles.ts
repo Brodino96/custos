@@ -1,4 +1,4 @@
-import type { Statements } from "../statements"
+import type { Database } from "bun:sqlite"
 
 export interface ExileRecord {
     id: number
@@ -17,7 +17,7 @@ export class ExilesRepository {
     private readonly active
     private readonly finish
 
-    constructor(db: Statements) {
+    constructor(db: Database) {
         this.insert = db.query<ExileRecord, [string, string, string, number, string | null, number | null]>(`
             INSERT INTO exiles (user_id, moderator_id, previous_roles, created_at, reason, expires_at)
             VALUES (?, ?, ?, ?, ?, ?)

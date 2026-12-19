@@ -1,8 +1,8 @@
-import type { Statements } from "../statements"
+import type { Database } from "bun:sqlite"
 import { RoleTimersRepository } from "./joinRoles"
 
 export class SwitchingRolesRepository extends RoleTimersRepository {
-    constructor(db: Statements) {
+    constructor(db: Database) {
         super(db, "switching_roles")
     }
 }

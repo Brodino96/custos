@@ -25,7 +25,7 @@ same guild at once.
 
 Choose one method:
 
-- **Native:** Install Bun, run `bun install --frozen-lockfile`, then `bun run start`.
+- **Native:** Install Bun 1.5.0 or later, run `bun install --frozen-lockfile`, then `bun run start`.
 - **Docker Compose:** Run `docker compose up --build` in the foreground. Only
   Custos runs; no database server, admin UI or published port is needed.
 
@@ -42,6 +42,34 @@ checks run, not how long roles or warnings last.
 Warning commands accept configured moderator roles or Discord administrators.
 Exile commands require a configured moderator role. Exile records capture previous
 roles for reference; readmission does not automatically restore stripped roles.
+
+Enable the **Server Members Intent** in the Discord Developer Portal. Message
+Content is not required. Give Custos Manage Roles, place its highest role above
+the roles and members it manages, and grant Ban Members if using automatic bans.
+Moderators cannot act on themselves, the owner, the bot or peers and superiors
+in the role hierarchy (the guild owner bypasses the actor hierarchy check).
+
+Use a dedicated Discord application. Custos synchronizes **all of this application's
+guild commands** on startup, removing commands not declared by enabled modules.
+Global commands are not changed. `/updaterole` checks the configured
+`switchingRoles.temp` pair against `switchingRoles.roles` and requires a due
+SQLite timer. It never infers eligibility from missing audit history.
+
+### Module lifecycle
+
+Extend `BotModule` from `src/core/module.ts` and register the class in `src/main.ts`.
+Use `init()` for guild-dependent setup, not the constructor. Only implement the
+member hooks you need (`memberJoined`, `memberLeft`, `memberUpdated`). The core
+runs handlers in registration order for each event and isolates failures.
+
+Declare `commands` with a type, name and async handler returning a response string.
+The registry defers the interaction privately before executing the handler and
+edits the reply for you. Declare recurring `tasks` with unique names, `intervalMs`,
+`run` and optional `runOnStart`. The scheduler skips ticks while that task is busy.
+On SIGINT or SIGTERM, Custos stops taking events and scheduling work, waits for
+pending handlers and tasks, then calls `shutdown()` in reverse initialization
+order before disconnecting Discord and closing SQLite. Allow sufficient time
+for in-flight Discord requests when stopping your container.
 
 ### Verification
 

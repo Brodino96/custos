@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { EventEmitter } from "node:events"
-import type { GuildMember } from "discord.js"
+import { ApplicationCommandType, type ChatInputCommandInteraction, type GuildMember } from "discord.js"
 import example from "../config.example.json"
 import { openDatabase } from "../src/database/database"
-import type { Bot } from "../src/modules/bot"
+import type { Bot } from "../src/core/bot"
 import JoinRoles from "../src/modules/joinRoles"
 import SwitchingRoles from "../src/modules/switchingRoles"
 import PersistentRoles from "../src/modules/persistentRoles"
@@ -51,7 +50,7 @@ function setup(...held: string[]) {
     config.joinRoles.roles = ["temp", "temp", "second"]
     config.moderation.warn.roles = ["warn"]
     Object.assign(config.switchingRoles.roles, { old: ["a", "a", "b"], next: ["c"] })
-    const client = new EventEmitter()
+    config.switchingRoles.temp = { first: "old", second: "a" }
     const failures = new Set<string>()
     const calls: string[] = []
     const cache = new Map(held.map(id => [id, { id, managed: id === "managed" }]))
@@ -87,10 +86,13 @@ function setup(...held: string[]) {
             }
         }
     } as unknown as GuildMember
-    const bot = { db, client, guild, config } as unknown as Bot
+    const bot = { db, guild, config } as unknown as Bot
+    const switching = new SwitchingRoles(bot, config)
+    const execute = switching.commands[0]!.execute as (interaction: ChatInputCommandInteraction) => Promise<string>
+    const updateRole = (guildId = guild.id, id = member.id) => execute({ guildId, user: { id } } as ChatInputCommandInteraction)
     return {
-        calls, failures, cache, member, config, client,
-        join: new JoinRoles(bot, config), switching: new SwitchingRoles(bot, config),
+        calls, failures, cache, member, config, updateRole, switching,
+        join: new JoinRoles(bot, config),
         persistent: new PersistentRoles(bot, config)
     }
 }
@@ -135,24 +137,89 @@ test("expiry isolates failed removes, retains fetch failures and leaves future g
 })
 
 test("equal-count swaps cancel lost roles, ignore other guilds and do not extend duplicate events", async () => {
-    const { join, switching, client, member, config } = setup("next")
-    await join.init()
-    await switching.init()
+    const { join, switching, member, config } = setup("next")
     const before = setup("old").member
+    async function update(after: GuildMember) {
+        await join.memberUpdated(before, after)
+        await switching.memberUpdated(before, after)
+    }
     db.switchingRoles.schedule("u", "old", 1, 2)
     db.joinRoles.schedule("u", "old", 1, 2)
-    client.emit("guildMemberUpdate", before, { ...member, guild: { id: "elsewhere" } })
+    await update({ ...member, guild: { id: "elsewhere" } } as unknown as GuildMember)
+    expect(db.joinRoles.get("u", "old")).not.toBeNull()
     expect(db.switchingRoles.get("u", "old")).not.toBeNull()
     expect(db.switchingRoles.get("u", "next")).toBeNull()
-    client.emit("guildMemberUpdate", before, member)
+    await update(member)
     expect(db.joinRoles.get("u", "old")).toBeNull()
     expect(db.switchingRoles.get("u", "old")).toBeNull()
     const timer = db.switchingRoles.get("u", "next")!
     expect(timer.dueAt - timer.assignedAt).toBe(config.switchingRoles.duration * 86_400_000)
-    client.emit("guildMemberUpdate", before, member)
+    await update(member)
     expect(db.switchingRoles.get("u", "next")).toEqual(timer)
     await switching.memberLeft(member)
     expect(db.switchingRoles.get("u", "next")).toBeNull()
+})
+
+test("timed role tasks run at startup and convert fractional hours to milliseconds", async () => {
+    const { join, switching, config, calls } = setup("temp", "old")
+    config.checkInterval = 0.25
+    db.joinRoles.schedule("u", "temp", 1, 2)
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    const tasks = [...join.tasks, ...switching.tasks]
+    expect(tasks).toHaveLength(2)
+    expect(new Set(tasks.map(task => task.name)).size).toBe(2)
+    for (const task of tasks) {
+        expect(task.intervalMs).toBe(900_000)
+        expect(task.runOnStart).toBe(true)
+        await task.run()
+    }
+    expect(calls).toEqual(["fetch", "-temp", "fetch", "+a", "+b", "-old"])
+})
+
+test("updaterole requires the caller's own due timer and a matching configured pair", async () => {
+    const { switching, config, updateRole, calls } = setup("old")
+    expect(switching.commands[0]!.data).toMatchObject({ type: ApplicationCommandType.ChatInput, name: "updaterole" })
+    db.switchingRoles.schedule("other", "old", 1, 2)
+    db.switchingRoles.schedule("u", "next", 1, 2)
+    expect(await updateRole()).toMatch(/no active timer/i)
+    db.switchingRoles.schedule("u", "old", 1, Number.MAX_SAFE_INTEGER)
+    expect(await updateRole()).toMatch(/not ready/i)
+    db.switchingRoles.cancel("u", "old")
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    await updateRole("elsewhere")
+    config.switchingRoles.temp.second = "unmapped"
+    expect(await updateRole()).toMatch(/not configured/i)
+    expect(calls).toEqual([])
+    expect(db.switchingRoles.get("u", "old")).not.toBeNull()
+})
+
+test("updaterole rechecks the source and rejects timers replaced during fetch", async () => {
+    const { updateRole, calls, cache } = setup()
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    await updateRole()
+    expect(db.switchingRoles.get("u", "old")).toBeNull()
+    cache.set("old", { id: "old", managed: false })
+    db.switchingRoles.schedule("u", "old", 3, 4)
+    const pending = updateRole()
+    db.switchingRoles.cancel("u", "old")
+    db.switchingRoles.schedule("u", "old", 5, 6)
+    await pending
+    expect(calls).toEqual(["fetch", "fetch"])
+    expect(db.switchingRoles.get("u", "old")?.dueAt).toBe(6)
+})
+
+test("updaterole propagates errors to the registry and shares retry and exclusion with ticks", async () => {
+    const { switching, updateRole, failures, calls, cache } = setup("old")
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    failures.add("+b")
+    await expect(updateRole()).rejects.toThrow("+b")
+    expect(cache.has("old")).toBe(true)
+    expect(db.switchingRoles.get("u", "old")).not.toBeNull()
+    failures.clear()
+    const [result] = await Promise.all([updateRole(), switching.tasks[0]!.run(), updateRole()])
+    expect(result).toBe("Role updated!")
+    expect(calls).toEqual(["fetch", "+a", "+b", "fetch", "+b", "-old"])
+    expect(db.switchingRoles.get("u", "old")).toBeNull()
 })
 
 test("partial switches retry safely, without stripping the source or replaying successful grants", async () => {

@@ -1,0 +1,102 @@
+import { ApplicationCommandType, MessageFlags } from "discord.js"
+import type {
+	ApplicationCommandOption, ApplicationCommandOptionData, ChatInputCommandInteraction,
+	Guild, Interaction, MessageContextMenuCommandInteraction, UserContextMenuCommandInteraction,
+} from "discord.js"
+import Logger from "../utils/logger"
+
+type Interactions = {
+	[ApplicationCommandType.User]: UserContextMenuCommandInteraction
+	[ApplicationCommandType.Message]: MessageContextMenuCommandInteraction
+	[ApplicationCommandType.ChatInput]: ChatInputCommandInteraction
+}
+
+type CommandData =
+	| { type: ApplicationCommandType.User, name: string }
+	| { type: ApplicationCommandType.Message, name: string }
+	| { type: ApplicationCommandType.ChatInput, name: string, description: string, options?: readonly ApplicationCommandOptionData[] }
+
+type Definition<D extends CommandData> = {
+	data: D
+	execute: (interaction: Interactions[D["type"]]) => Promise<string>
+}
+
+export type Command = { [D in CommandData as D["type"]]: Definition<D> }[keyof Interactions]
+
+function key(type: ApplicationCommandType, name: string) {
+	return `${type}:${name}`
+}
+
+// discord.js compares autocomplete literally, even though omitted and false mean the same thing.
+function comparableOptions<T extends ApplicationCommandOptionData>(
+	options: readonly T[], current: readonly ApplicationCommandOption[],
+): T[] {
+	return options.map((option, index) => {
+		const existing = current[index]
+		if (!existing || option.type !== existing.type) return option
+		if ("options" in option && option.options) {
+			const nested = "options" in existing ? existing.options : undefined
+			return { ...option, options: comparableOptions<ApplicationCommandOptionData>(option.options, nested ?? []) }
+		}
+		if (!existing.autocomplete && !option.autocomplete) {
+			return { ...option, autocomplete: existing.autocomplete }
+		}
+		return option
+	})
+}
+
+export class CommandRegistry {
+	private readonly commands = new Map<string, Command>()
+
+	// Infer the callback from data.type even though the discriminant is nested.
+	add<D extends CommandData>(command: Definition<D>): void
+	add(command: Command): void
+	add(command: Command): void {
+		const id = key(command.data.type, command.data.name)
+		if (this.commands.has(id)) throw new Error(`Duplicate command: ${id}`)
+		this.commands.set(id, command)
+	}
+
+	async sync(guild: Guild): Promise<void> {
+		const current = await guild.commands.fetch()
+		const unchanged = current.size === this.commands.size && [...current.values()].every(remote => {
+			const data = this.commands.get(key(remote.type, remote.name))?.data
+			if (!data) return false
+			if (data.type === ApplicationCommandType.ChatInput && data.options) {
+				return remote.equals({ ...data, options: comparableOptions(data.options, remote.options) }, true)
+			}
+			// Leave description absent for menus: Discord returns an empty string.
+			return remote.equals(data)
+		})
+		if (!unchanged) await guild.commands.set([...this.commands.values()].map(command => command.data))
+	}
+
+	async handle(interaction: Interaction): Promise<void> {
+		if (!interaction.guildId || !interaction.isCommand()) return
+		const id = key(interaction.commandType, interaction.commandName)
+		const command = this.commands.get(id)
+		if (!command) return
+
+		try {
+			await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+		} catch {
+			Logger.error(`Failed to defer command ${id}`)
+			return
+		}
+
+		let content: string
+		try {
+			// The type in the lookup key pairs this interaction with its handler.
+			content = await (command as Definition<CommandData>).execute(interaction as Interactions[keyof Interactions])
+		} catch {
+			Logger.error(`Failed to execute command ${id}`)
+			content = "An error occurred while processing the command."
+		}
+
+		try {
+			await interaction.editReply(content)
+		} catch {
+			Logger.error(`Failed to edit reply for command ${id}`)
+		}
+	}
+}

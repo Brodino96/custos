@@ -1,4 +1,4 @@
-import type { Statements } from "../statements"
+import type { Database } from "bun:sqlite"
 
 export interface Warning {
     id: number
@@ -16,7 +16,7 @@ export class WarningsRepository {
     private readonly deleteOne
     private readonly deleteAll
 
-    constructor(db: Statements) {
+    constructor(db: Database) {
         this.insert = db.query<Warning, [string, string, string | null, number, number | null, number]>(`
             INSERT INTO warnings (user_id, moderator_id, reason, created_at, expires_at)
             SELECT ?1, ?2, ?3, ?4, ?5

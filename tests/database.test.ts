@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { openDatabase } from "../src/database/database"
 import { migrate } from "../src/database/migrations"
+import { PersistentRolesRepository } from "../src/database/repositories/persistentRoles"
 
 test("failed schema creation rolls back DDL and version, future versions fail closed", () => {
     using db = new Database(":memory:")
@@ -23,6 +24,27 @@ test("missing owner is not silently replaced", () => {
     db.run("DELETE FROM metadata")
     expect(() => migrate(db, "other")).toThrow("guild")
     expect(() => openDatabase("", ":memory:")).toThrow("guild")
+})
+
+test("strict disk close releases queries beyond the cache after a snapshot transaction", () => {
+    const root = mkdtempSync(join(tmpdir(), "custos-close-"))
+    try {
+        const path = join(root, "custos.sqlite")
+        const db = new Database(path, { create: true, strict: true })
+        try {
+            migrate(db, "guild")
+            const roles = new PersistentRolesRepository(db)
+            const queries = Array.from({ length: 40 }, (_, i) => db.query(`SELECT ${i} AS value`))
+            for (const query of queries) query.get()
+            roles.replace("member", ["role"])
+        } finally {
+            db.close(true)
+        }
+        using reopened = new Database(path, { readonly: true })
+        expect(new PersistentRolesRepository(reopened).list("member")).toEqual(["role"])
+    } finally {
+        rmSync(root, { recursive: true, force: true })
+    }
 })
 
 test("disk startup, WAL snapshot recovery, guild isolation and restart", () => {

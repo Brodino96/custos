@@ -1,4 +1,4 @@
-import type { Statements } from "../statements"
+import type { Database } from "bun:sqlite"
 
 export interface RoleTimer {
     userId: string
@@ -16,7 +16,7 @@ export abstract class RoleTimersRepository {
     private readonly deleteCurrent
     private readonly deleteUser
 
-    protected constructor(db: Statements, table: "join_roles" | "switching_roles") {
+    protected constructor(db: Database, table: "join_roles" | "switching_roles") {
         const deadline = table === "join_roles" ? "expires_at" : "switch_at"
         const select = `SELECT user_id AS userId, role_id AS roleId, assigned_at AS assignedAt,
             ${deadline} AS dueAt FROM ${table}`
@@ -64,7 +64,7 @@ export abstract class RoleTimersRepository {
 }
 
 export class JoinRolesRepository extends RoleTimersRepository {
-    constructor(db: Statements) {
+    constructor(db: Database) {
         super(db, "join_roles")
     }
 }

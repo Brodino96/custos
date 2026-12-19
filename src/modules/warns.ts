@@ -1,313 +1,148 @@
-import { sql } from "bun"
-import type { GuildMember, Interaction, Message, PartialGuildMember, Role, Snowflake } from "discord.js"
-import { ApplicationCommandType, MessageFlags, UserContextMenuCommandInteraction } from "discord.js"
-import { tryCatch } from "typecatch"
+import type { GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
+import { ApplicationCommandType, MessageFlags } from "discord.js"
 import Logger from "../utils/logger"
 import { BotModule } from "./bot"
 
+const commands = ["Remove Warn", "Add Warn"]
+
 export default class Warns extends BotModule {
+    private readonly roles: Role[] = []
+    // Don't let an expiry sweep race a command while waiting for Discord.
+    private readonly busy = new Set<string>()
 
-    private readonly roles: Array<Role> = []
-
-    public async init() {
-
-        for (const roleId of this.config.moderation.warn.roles) {
-            const role = await this.bot.guild?.roles.fetch(roleId)
-            if (!role) {
-                Logger.warn(`warns: Failed to fetch role with id: ${roleId}`)
-                continue
-            }
-            this.roles.push(role)
-            Logger.success(`warns: Added role [${role.name}] to list`)
+    public async init(): Promise<void> {
+        const guild = this.bot.guild
+        if (!guild) return
+        for (const id of new Set(this.config.moderation.warn.roles)) {
+            const role = await guild.roles.fetch(id)
+            if (role) this.roles.push(role)
+            else Logger.warn(`warns: Failed to fetch role ${id}`)
         }
+        await Promise.all(commands.map(name => guild.commands.create({ name, type: ApplicationCommandType.User })))
 
-        this.registerCommands()
-
-        if (!this.config.moderation.warn.canExpire) {
-            return Logger.info(`warns: Warn expiry disabled`)
+        if (this.config.moderation.warn.canExpire) {
+            await this.checkRoles()
+            setInterval(() => void this.checkRoles(), Math.floor(this.config.checkInterval * 3_600_000)).unref()
         }
-        
-		this.checkRoles()
-		setInterval(() => {
-			this.checkRoles()
-		}, Math.floor(this.config.checkInterval * 1000 * 60 * 60))
     }
 
-    /**
-     * Registers the commands to give or remove warns
-     */
-    private async registerCommands() {
-        this.bot.guild?.commands.create({
-            name: "Remove Warn",
-            type: ApplicationCommandType.User,
-        })
-        
-        this.bot.guild?.commands.create({
-            name: "Add Warn",
-            type: ApplicationCommandType.User,
-        })
-
-        Logger.info("warns: Registered commands")
-    }
-
-    /**
-     * Handles the use of the commands
-     * @param interaction discord.js stuff
-     * @returns void
-     */
     public async contextInteraction(interaction: Interaction): Promise<void> {
-        if (!interaction.isUserContextMenuCommand()) { return }
-
-        const member = await this.bot.guild?.members.fetch(interaction.user.id)
-
-        if (!member) {
-            Logger.error(`warns: Command user is null`)
-            await interaction.reply({
-                content: "Somehow you are not a user????",
-                flags: MessageFlags.Ephemeral
-            })
-            return
+        if (!interaction.isUserContextMenuCommand() || !commands.includes(interaction.commandName)) return
+        let content: string
+        try {
+            content = await this.command(interaction.commandName, interaction.user.id, interaction.targetId)
+        } catch (error) {
+            Logger.error(`warns: ${interaction.commandName} failed: ${error}`)
+            content = "Unable to complete warning action"
         }
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral })
+    }
 
-        const targetMember = await this.bot.guild?.members.fetch(interaction.targetId)
-
-        if (!targetMember) {
-            Logger.error("warns: Target member is null")
-            await interaction.reply({
-                content: "Target member does not exists",
-                flags: MessageFlags.Ephemeral
-            })
-            return
+    private async command(name: string, actorId: string, targetId: string): Promise<string> {
+        const guild = this.bot.guild
+        const actor = await guild?.members.fetch(actorId)
+        if (!actor || (!this.bot.isModerator(actor) && !actor.permissions.has("Administrator"))) {
+            return "You don't have permissions to use this command"
         }
+        if (this.busy.has(targetId)) return "Warning update in progress, please retry"
+        this.busy.add(targetId)
+        try {
+            const target = await guild?.members.fetch(targetId)
+            if (!target) return "Target member does not exist"
+            const member = this.config.moderation.warn.canExpire ? await this.expire(target, Date.now()) : target
+            if (name === "Add Warn") return await this.addWarn(member, actorId)
 
-        Logger.info(`warns: ${member.displayName} is trying to ${interaction.commandName} to user ${targetMember.displayName}`)
-
-        if (!this.bot.isModerator(member) || !member.permissions.has("Administrator")) {
-            Logger.error(`warns: ${member.displayName} doesn't have enough permissions`)
-            await interaction.reply({
-                content: "You don't have permissions to use this command",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-
-        //TODO Save commands id to do this switch
-        switch (interaction.commandName) {
-            case "Add Warn":
-                await this.addWarn(targetMember, interaction)
-                break
-
-            case "Remove Warn":
-                await this.removeWarn(targetMember, interaction)
-                break
+            const warnings = this.bot.db.warnings
+            const [oldest] = warnings.list(targetId)
+            if (!oldest) return "User has no warn"
+            const role = this.roles.find(role => member.roles.cache.has(role.id))
+            if (role) await member.roles.remove(role)
+            warnings.remove(oldest.id)
+            return "Warn removed"
+        } finally {
+            this.busy.delete(targetId)
         }
     }
 
-    /**
-     * Removes a warns to a user
-     * @param member the user
-     * @param interaction discord.js stuff
-     * @returns void
-     */
-    private async removeWarn(member: GuildMember, interaction: UserContextMenuCommandInteraction) {
-
-        const { data: warns, error } = await tryCatch(sql`
-            DELETE FROM warns WHERE id = (
-                SELECT id FROM warns WHERE user_id = ${member.id} ORDER BY given_at ASC LIMIT 1
-            ) RETURNING id
-        `)
-
-        if (error) {
-            Logger.error(`warns: Failed to delete warn from the database, ${error}`)
-            await interaction.reply({
-                content: "Failed to remove warn",
-                flags: MessageFlags.Ephemeral
-            })
+    private async addWarn(member: GuildMember, actorId: string): Promise<string> {
+        if (!this.roles.length) return "No warning roles available"
+        const warnings = this.bot.db.warnings
+        const { canExpire, expiresAfter, ban } = this.config.moderation.warn
+        const now = Date.now()
+        const expiresAt = canExpire ? now + Math.round(expiresAfter * 86_400_000) : null
+        const warning = warnings.add(member.id, actorId, this.roles.length, now, expiresAt)
+        if (!warning) {
+            if (!ban.enabled) return "Max number of warn reached! Unable to assign another"
+            await member.ban({ reason: ban.banMessage })
+            warnings.clear(member.id)
+            return "Max number of warn reached, user banned"
         }
 
-        if (!warns[0]) {
-            Logger.info(`warns: User [${member.displayName}] had no warns`)
-            await interaction.reply({
-                content: "User has no warn",
-                flags: MessageFlags.Ephemeral
-            })
-            return
+        try {
+            const role = this.roles.find(role => !member.roles.cache.has(role.id))
+            if (role) await member.roles.add(role)
+        } catch (error) {
+            warnings.remove(warning.id)
+            throw error
         }
-        
-        for (const role of this.roles) {
-            if (member.roles.cache.has(role.id)) {
-                await member.roles.remove(role)
-                Logger.success(`warns: ${member.displayName} got one warn removed`)
-                await interaction.reply({
-                    content: "Warn removed",
-                    flags: MessageFlags.Ephemeral
-                })
-                break
-            }
-        }
+        return "User warned"
     }
 
-    /**
-     * Adds a warns to a user
-     * @param member the user
-     * @param interaction discord.js stuff
-     * @returns void
-     */
-    private async addWarn(member: GuildMember, interaction: UserContextMenuCommandInteraction) {
-
-        const { data: warns, error } = await tryCatch(sql`
-            WITH warn_count AS (
-                SELECT COUNT(*) AS count FROM warns WHERE user_id = ${member.id}
-            ), inserted AS (
-                INSERT INTO warns (user_id)
-                SELECT ${member.id}
-                WHERE (SELECT count FROM warn_count) < ${this.roles.length}
-                RETURNING 1
-            )
-            SELECT CASE
-                WHEN (SELECT count FROM warn_count) >= ${this.roles.length} THEN 0
-                ELSE (SELECT count FROM warn_count) + 1
-            END AS count
-        `)
-
-        if (error) {
-            Logger.error(`warns: Failed to add warn, ${error}`)
-            return await interaction.reply({
-                content: "Unable to add warn",
-                flags: MessageFlags.Ephemeral
-            })
-        }
-        
-        const count = warns[0].count
-
-        if (count == 0) {
-
-            if (this.config.moderation.warn.ban.enabled) {
-                await this.removeDatabaseWarns(member.id)
-                await member.ban({ reason: this.config.moderation.warn.ban.banMessage})
-                await interaction.reply({
-                    content: "Max number of warn reached, user banned",
-                    flags: MessageFlags.Ephemeral
-                })
-                Logger.success(`warns: ${member.displayName} got banned for reaching the max number of warns`)
-            } else {
-                await interaction.reply({
-                    content: "Max number of warn reached! Unable to assign another",
-                    flags: MessageFlags.Ephemeral
-                })
-                Logger.warn(`warns: ${member.displayName} cannot recive another warn since it reached the maximum number`)
-            }
-            return
-        }
-
-        for (const role of this.roles) {
-            if (!member.roles.cache.has(role.id)) {
-                await member.roles.add(role)
-                break
-            }
-        }
-
-        Logger.success(`warns: ${member.displayName} got warned`)
-        await interaction.reply({
-            content: "User warned",
-            flags: MessageFlags.Ephemeral
-        })
-    }
-
-    /**
-     * Removed all warns for a specific user
-     * @param id user id
-     * @returns void
-     */
-    private async removeDatabaseWarns(id: Snowflake) {
-        const { error } = await tryCatch(sql`
-            DELETE FROM warns WHERE user_id = ${id}
-        `)
-
-        if (error) {
-            return Logger.error(`warns: Failed to delete warns from database for user ${id}, ${error}`)
-        }
-
-        Logger.info(`The user [${id}] got all his warn removed`)
-    }
-
-    /**
-     * Checks if user had any warn
-     * @param member 
-     * @returns 
-     */
-    async memberJoined(member: GuildMember): Promise<void> {
-
-        const { data, error } = await tryCatch(sql`
-            SELECT COUNT(*) AS warn_count
-            FROM warns
-            WHERE user_id = ${member.id}
-        `)
-
-        if (error) {
-            return Logger.error("warns: Failed to fetch data from database")
-        }
-
-        const numberOfWarns = parseInt(data[0].warn_count)
-
-        Logger.info(`${member.displayName} has ${numberOfWarns} warn`)
-
-        if (numberOfWarns == 0) {
-            return
-        }
-
-        for (const role of this.roles) {
-            for (let i = 0; i < numberOfWarns; i++) {
+    public async memberJoined(member: GuildMember): Promise<void> {
+        if (this.busy.has(member.id)) return
+        this.busy.add(member.id)
+        try {
+            if (this.config.moderation.warn.canExpire) member = await this.expire(member, Date.now())
+            const count = this.bot.db.warnings.list(member.id).length
+            const missing = this.roles.filter(role => !member.roles.cache.has(role.id))
+            const held = this.roles.length - missing.length
+            for (const role of missing.slice(0, Math.max(0, count - held))) {
                 await member.roles.add(role)
             }
-
+        } catch (error) {
+            Logger.error(`warns: Could not reapply warnings for ${member.id}: ${error}`)
+        } finally {
+            this.busy.delete(member.id)
         }
     }
 
-    /**
-     * Periodically checks if the warns are expired
-     * @returns void
-     */
-    private async checkRoles() {
+    private async expire(member: GuildMember, now: number): Promise<GuildMember> {
+        const warnings = this.bot.db.warnings
+        const rows = warnings.list(member.id)
+        const due = rows.filter(row => row.expires_at !== null && row.expires_at <= now)
+        if (!due.length) return member
 
-        Logger.info(`warns: Checking...`)
-
-        const { data: warnToRemove, error } = await tryCatch(sql`
-            WITH deleted_warns AS (
-                DELETE FROM warns WHERE given_at <= NOW() - (${this.config.moderation.warn.expiresAfter} * INTERVAL '1 day') RETURNING user_id
-            )
-            SELECT user_id, COUNT(*) FROM deleted_warns GROUP BY user_id
-        `)
-
-        if (error) {
-            return Logger.error(`warns: Failed to delete users from database, ${error}`)
-        }
-
-        if (warnToRemove.length <= 0) {
-            return Logger.info("warns: No warn are due to be removed")
-        }
-
-        let players = ""
-
-        for (const warn of warnToRemove) {
-            const { data: member, error } = await tryCatch(this.bot.guild!.members.fetch(warn.user_id))
-            if (error) { continue }
-            
-            if (!member) {
-                Logger.error(`warns: Failed to fetch member [${warn.user_id}], he probably left the server while the bot wasn't active`)
-                continue
-            }
-
-            const rolesToRemove = this.roles.filter(role => member.roles.cache.has(role.id)).slice(0, Number(warn.count))
-            if (rolesToRemove.length > 0) {
-                await member.roles.remove(rolesToRemove, "Warn expired")
-            }
-            players += `${member.displayName} (${member.user.username}), `
-        }
-
-        Logger.info(`warns: Removed warns for the players:\n${players}`)
+        // A retry or rejoin may already have fewer roles. Keep enough for unexpired warnings.
+        const held = this.roles.filter(role => member.roles.cache.has(role.id))
+        const excess = Math.max(0, held.length - (rows.length - due.length))
+        const remove = held.slice(0, Math.min(excess, due.length))
+        if (remove.length) member = await member.roles.remove(remove, "Warn expired")
+        for (const row of due) warnings.remove(row.id)
+        return member
     }
 
-    async messageCreate(message: Message): Promise<void> {}
-    async memberLeft(member: GuildMember | PartialGuildMember): Promise<void> {}
+    public async checkRoles(): Promise<void> {
+        const now = Date.now()
+        let users: string[]
+        try {
+            users = this.bot.db.warnings.dueUsers(now)
+        } catch (error) {
+            Logger.error(`warns: Could not list expired warnings: ${error}`)
+            return
+        }
+        for (const id of users) {
+            if (this.busy.has(id)) continue
+            this.busy.add(id)
+            try {
+                const member = await this.bot.guild?.members.fetch(id)
+                if (member) await this.expire(member, now)
+            } catch (error) {
+                Logger.error(`warns: Expiry pending for ${id}: ${error}`)
+            } finally {
+                this.busy.delete(id)
+            }
+        }
+    }
+
+    public async memberLeft(_member: GuildMember | PartialGuildMember): Promise<void> {}
 }

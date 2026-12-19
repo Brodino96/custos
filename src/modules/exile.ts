@@ -1,190 +1,79 @@
-import { sql } from "bun"
-import type { ContextMenuCommandInteraction, GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
-import { ApplicationCommandType, MessageFlags, User } from "discord.js"
-import { tryCatch } from "typecatch"
+import type { GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
+import { ApplicationCommandType, MessageFlags } from "discord.js"
 import Locale from "../utils/locale"
 import Logger from "../utils/logger"
 import { BotModule } from "./bot"
 
+const commands = ["Exile add", "Exile remove", "Exile info"]
+
 export default class Exile extends BotModule {
-    
     private readonly roles: Role[] = []
-    private commandNames: String[] = []
-    
+    private readonly busy = new Set<string>()
+
     public async init(): Promise<void> {
-
-        for (const roleId of this.config.moderation.exile.roles) {
-            const role = await this.bot.guild?.roles.fetch(roleId)
-            if (!role) {
-                Logger.warn(`ban: Failed to fetch role with id: ${roleId}`)
-                continue
-            }
-            this.roles.push(role)
-            Logger.success(`ban: Added role [${role.name}] to list`)
-            
-            this.registerCommands()
+        const guild = this.bot.guild
+        if (!guild) return
+        for (const id of new Set(this.config.moderation.exile.roles)) {
+            const role = await guild.roles.fetch(id)
+            if (role) this.roles.push(role)
+            else Logger.warn(`exile: Failed to fetch role ${id}`)
         }
-    }
-    
-    private async registerCommands() {
-        Promise.all([
-            this.bot.guild?.commands.create({
-                name: "Exile add",
-                type: ApplicationCommandType.User
-            }),
-            this.bot.guild?.commands.create({
-                name: "Exile remove",
-                type: ApplicationCommandType.User
-            }),
-            this.bot.guild?.commands.create({
-                name: "Exile info",
-                type: ApplicationCommandType.User
-            })
-        ])
-
-        Logger.info(`exile: Registered commands`)
+        await Promise.all(commands.map(name => guild.commands.create({ name, type: ApplicationCommandType.User })))
     }
 
     public async contextInteraction(interaction: Interaction): Promise<void> {
-        if (!interaction.isContextMenuCommand()) { return }
-
-        switch (interaction.commandName) {
-            case "Exile add": break
-            case "Exile remove": break
-            case "Exile info": break
-            default: return
+        if (!interaction.isUserContextMenuCommand() || !commands.includes(interaction.commandName)) return
+        let content: string
+        try {
+            content = await this.command(interaction.commandName, interaction.user.id, interaction.targetId)
+        } catch (error) {
+            Logger.error(`exile: ${interaction.commandName} failed: ${error}`)
+            content = "Unable to complete exile action"
         }
+        await interaction.reply({ content, flags: MessageFlags.Ephemeral })
+    }
 
-        const member = await this.bot.guild?.members.fetch(interaction.user.id)
-        if (!member) {
-            Logger.error("exile: Command user is null")
-            await interaction.reply({
-                content: "Somehow you are not a user????",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
+    private async command(name: string, actorId: string, targetId: string): Promise<string> {
+        const guild = this.bot.guild
+        const actor = await guild?.members.fetch(actorId)
+        if (!actor || !this.bot.isModerator(actor)) return Locale.noPermission
+        if (this.busy.has(targetId)) return "Exile update in progress, please retry"
+        this.busy.add(targetId)
+        try {
+            const exiles = this.bot.db.exiles
+            if (name === "Exile info") {
+                const active = exiles.getActive(targetId)
+                return active ? `Exiled since <t:${Math.floor(active.created_at / 1000)}:F>` : "User is not exiled"
+            }
 
-        if (!this.bot.isModerator(member)) {
-            await interaction.reply({
-                content: Locale.noPermission,
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
+            const member = await guild?.members.fetch(targetId)
+            if (!member) return "Target member does not exist"
+            if (!this.roles.length) return "No exile roles available"
+            if (name === "Exile remove") {
+                const active = exiles.getActive(targetId)
+                if (!active) return "User is not exiled"
+                await member.roles.remove(this.roles)
+                exiles.end(active.id, actorId)
+                return "User has been readmitted"
+            }
 
-        const targetMember = await this.bot.guild?.members.fetch(interaction.targetId)
-        if (!targetMember) {
-            Logger.error("exile: Target member is null")
-            await interaction.reply({
-                content: "Target member does not exists",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-
-        Logger.info(`exile: ${member.user.username} is trying to ${interaction.commandName} the user ${targetMember.user.username}`)
-
-        switch (interaction.commandName) {
-            case "Exile add":
-                await this.exileUser(targetMember.user, interaction)
-                break
-            case "Exile remove":
-                await this.readmitUser(targetMember.user, interaction)
-                break
-            case "Exile info":
-                await this.getInfo(targetMember.user, interaction)
-                break
+            const previous = [...member.roles.cache.keys()].filter(id => id !== guild?.id)
+            const exile = exiles.add(targetId, actorId, previous)
+            if (!exile) return "User is already exiled"
+            try {
+                // Replace in one Discord request so a failed add can't leave the user stripped.
+                if (this.config.moderation.exile.stripRoles) await member.roles.set(this.roles)
+                else await member.roles.add(this.roles)
+            } catch (error) {
+                exiles.end(exile.id, actorId)
+                throw error
+            }
+            return "User has been exiled"
+        } finally {
+            this.busy.delete(targetId)
         }
     }
 
-    private async getInfo(user: User, interaction: ContextMenuCommandInteraction) {
-        const { data, error } = await tryCatch(sql`
-            SELECT given_at FROM exiles WHERE user_id = ${user.id} AND active = 1
-        `)
-
-        if (error) {
-            await interaction.reply({
-                content: "Failed to fetch info from the database",
-                flags: MessageFlags.Ephemeral
-            })
-        }
-
-        await interaction.reply({
-            content: data,
-            flags: MessageFlags.Ephemeral
-        })
-    }
-    
-    private async exileUser(user: User, interaction: ContextMenuCommandInteraction) {
-        const member = await this.bot.guild?.members.fetch(user.id)
-        if (!member) {
-            await interaction.reply({
-                content: Locale.memberIsNull,
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-        
-        const { error } = await tryCatch(sql`
-            INSERT INTO exiles (user_id, reason, active, given_at)
-            VALUES (${member.id}, ${""}, 1, NOW())
-        `)
-
-        if (error) {
-            interaction.reply({
-                content: "Failed to update the database",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-
-        if (this.config.moderation.exile.stripRoles) {
-            await member.roles.remove(member.roles.cache)
-        }
-
-        await member.roles.add(this.roles)
-        await interaction.reply({
-            content: "User has been exiled",
-            flags: MessageFlags.Ephemeral
-        })
-    }
-
-    private async readmitUser(user: User, interaction: ContextMenuCommandInteraction) {
-        const member = await this.bot.guild?.members.fetch(user.id)
-
-        if (!member) {
-            await interaction.reply({
-                content: "Failed to fetch member",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-
-        const { error } = await tryCatch(sql`
-            UPDATE exiles
-            SET active = 0
-            WHERE user_id = ${member.id} AND active = 1
-        `)
-
-        if (error) {
-            await interaction.reply({
-                content: "Unable to update database",
-                flags: MessageFlags.Ephemeral
-            })
-            return
-        }
-        
-        member.roles.remove(this.roles)
-        await interaction.reply({
-            content: "User has be readmitted",
-            flags: MessageFlags.Ephemeral
-        })
-    }
-    
-
-
-    public async memberJoined(member: GuildMember): Promise<void> {}
-
-    public async memberLeft(member: GuildMember | PartialGuildMember): Promise<void> {}
+    public async memberJoined(_member: GuildMember): Promise<void> {}
+    public async memberLeft(_member: GuildMember | PartialGuildMember): Promise<void> {}
 }

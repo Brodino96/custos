@@ -5,8 +5,7 @@ export default defineConfig([
 		input: "src/main.ts",
 		output: {
 			file: "dist/main.js",
-			target: "esnext",
 		},
-		external: [ /node_modules/ ]
+		external: ["bun:sqlite", /^node:/, "discord.js"]
 	},
 ])

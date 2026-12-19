@@ -7,7 +7,6 @@
       "dependencies": {
         "discord.js": "^14.28.1",
         "rolldown": "^1.5.0",
-        "typecatch": "^0.2.5",
       },
       "devDependencies": {
         "@types/bun": "latest",
@@ -100,7 +99,6 @@
 
     "tslib": ["tslib@2.9.1", "", {}, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 
-    "typecatch": ["typecatch@0.2.5", "", {}, "sha512-gXup299DVJMlYxKmt2AZQxnjicFLAVCWvwdXAzbo9CVnZ7mJu6MATq2LfpVHkNYu9a4kUsgTCrq5qEgP7zNnsA=="],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

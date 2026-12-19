@@ -1,4 +1,14 @@
 config
+config.json
+data/
+backups/
+*.backup
+*.sqlite
+*.sqlite3
+*.db
+*-wal
+*-shm
+*-journal
 node_modules
 dist
 .env

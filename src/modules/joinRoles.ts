@@ -1,112 +1,82 @@
-import { sql } from "bun"
-import type { GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
-import { tryCatch } from "typecatch"
+import type { GuildMember, Interaction, PartialGuildMember } from "discord.js"
+import type { RoleTimer, RoleTimersRepository } from "../database/repositories/joinRoles"
 import Logger from "../utils/logger"
 import { BotModule } from "./bot"
 
-export default class joinRoles extends BotModule {
+export abstract class TimedRoles extends BotModule {
+    protected abstract readonly timers: RoleTimersRepository
+    protected abstract applyTimer(member: GuildMember, timer: RoleTimer): Promise<void>
+    private checking = false
 
-	private readonly roles: Array<Role> = []
+    async init(): Promise<void> {
+        this.bot.client.on("guildMemberUpdate", (before, after) => {
+            if (after.guild.id !== this.bot.config.bot.guildId) return
+            try {
+                for (const id of before.roles.cache.keys()) {
+                    if (!after.roles.cache.has(id)) this.timers.cancel(after.id, id)
+                }
+                this.rolesAdded(before, after)
+            } catch (error) {
+                Logger.error(`${this.constructor.name}: update for ${after.id}: ${error}`)
+            }
+        })
+        await this.checkRoles()
+        setInterval(() => void this.checkRoles(), Math.floor(this.bot.config.checkInterval * 3_600_000)).unref()
+    }
 
-	public async init() {
+    protected rolesAdded(before: GuildMember | PartialGuildMember, after: GuildMember): void {}
 
-		for (const roleId of this.config.joinRoles.roles) {
-			const role = await this.bot.guild?.roles.fetch(roleId)
-			if (!role) {
-				Logger.warn(`joinRoles: Failed to fetch role with id: ${roleId}`)
-				continue
-			}
-			this.roles.push(role)
-			Logger.success(`joinRoles: Added role [${role.name}] to list`)
-		}
+    async memberLeft(member: GuildMember | PartialGuildMember): Promise<void> {
+        if (member.guild.id === this.bot.config.bot.guildId) this.timers.cancelUser(member.id)
+    }
 
-		if (!this.config.joinRoles.expires) {
-			return Logger.info("joinRoles: Expiry is disabled")
-		}
+    async checkRoles(now = Date.now()): Promise<void> {
+        const guild = this.bot.guild
+        if (!guild || this.checking) return
+        this.checking = true
+        try {
+            for (const timer of this.timers.due(now)) {
+                try {
+                    const member = await guild.members.fetch({ user: timer.userId, force: true })
+                    if (!member || !this.timers.isCurrent(timer)) continue
+                    if (member.roles.cache.has(timer.roleId)) await this.applyTimer(member, timer)
+                    // A confirmed missing source also cancels the job, never granting replacements.
+                    this.timers.complete(timer)
+                } catch (error) {
+                    Logger.error(`${this.constructor.name}: ${timer.userId}/${timer.roleId}: ${error}`)
+                }
+            }
+        } catch (error) {
+            Logger.error(`${this.constructor.name}: checking timers: ${error}`)
+        } finally {
+            this.checking = false
+        }
+    }
+}
 
-		this.checkRoles()
-		setInterval(() => {
-			this.checkRoles()
-		}, Math.floor(this.config.checkInterval * 1000 * 60 * 60))
-	}
+export default class JoinRoles extends TimedRoles {
+    protected readonly timers = this.bot.db.joinRoles
 
-	/**
-	 * Adds joinRoles when joining the server
-	 * @param member The user that joined the discord
-	 * @returns void
-	 */
-	public async memberJoined(member: GuildMember) {
+    async memberJoined(member: GuildMember): Promise<void> {
+        if (member.guild.id !== this.bot.config.bot.guildId) return
+        const { roles, expires, duration } = this.bot.config.joinRoles
+        for (const id of new Set(roles)) {
+            try {
+                if (member.roles.cache.has(id) || this.timers.get(member.id, id)) continue
+                await member.roles.add(id)
+                if (expires) {
+                    const now = Date.now()
+                    this.timers.schedule(member.id, id, now, now + Math.round(duration * 86_400_000))
+                }
+            } catch (error) {
+                Logger.error(`joinRoles: assigning ${id} to ${member.id}: ${error}`)
+            }
+        }
+    }
 
-		const { error } = await tryCatch(sql`
-			INSERT INTO join_roles (user_id, given_at)
-			VALUES (${member.id}, NOW())
-		`)
+    protected async applyTimer(member: GuildMember, timer: RoleTimer): Promise<void> {
+        await member.roles.remove(timer.roleId)
+    }
 
-		if (error) {
-			return Logger.error(`joinRoles: Failed to insert user [${member.displayName}] into the database, ${error}`)
-		}
-
-		await member.roles.add(this.roles)
-		Logger.success(`joinRoles: Added to user ${member.displayName}`)
-	}
-
-	/**
-	 * Removes joinRoles when leaving the server
-	 * @param member the user that left the discord
-	 * @returns void
-	 */
-	public async memberLeft(member: GuildMember | PartialGuildMember) {
-		const { error } = await tryCatch(sql`DELETE FROM join_roles WHERE user_id = ${member.id}`)
-
-		if (error) {
-			Logger.error(`joinRoles: Failed to remove user [${member.displayName}] from database: ${error}`)
-			return
-		}
-
-		Logger.success(`joinRoles: Removed user [${member.displayName}] from database`)
-	}
-
-	/**
-	 * Periodically checks if the joinRoles are expired
-	 * @returns void
-	 */
-	private async checkRoles() {
-
-		Logger.info("joinRoles: Checking...")
-
-		const { data: deletedUsers, error } = await tryCatch(sql`
-			DELETE FROM join_roles
-			WHERE given_at < NOW() - (${this.config.joinRoles.duration} * INTERVAL '1 days')
-			RETURNING user_id
-		`)
-
-		if (error) {
-			return Logger.error(`joinRoles: Failed to delete users from database, ${error}`)
-		}
-		
-
-		if (!deletedUsers[0]) {
-			return Logger.info("joinRoles: No user has been deleted from the database")
-		}
-
-		Logger.info(`joinRoles: Deleted users from database: \n${deletedUsers}`)
-		
-		for (const user of deletedUsers) {
-			const { data: member, error } = await tryCatch(this.bot.guild!.members.fetch(user.user_id))
-
-			if (error) {
-				continue
-			}
-
-			if (!member) {
-				Logger.error(`joinRoles: Failed to fetch member [${user.user_id}], he probably left the server while the bot wasn't active`)
-				continue
-			}
-
-			await member.roles.remove(this.roles)
-			Logger.success(`joinRoles: Removed roles for user [${member.displayName}]`)
-		}
-	}
-
-	async contextInteraction(interaction: Interaction): Promise<void> {}
+    async contextInteraction(interaction: Interaction): Promise<void> {}
 }

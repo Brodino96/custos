@@ -2,6 +2,8 @@
 	"name": "custos",
 	"module": "src/main.ts",
 	"scripts": {
+		"start": "bun run src/main.ts",
+		"test": "bun test",
 		"dev": "bunx rolldown -c",
 		"bundle": "tsc --isolatedModules -p tsconfig.json --skipLibCheck && bunx rolldown -c"
 	},
@@ -14,7 +16,6 @@
 	},
 	"dependencies": {
 		"discord.js": "^14.28.1",
-		"rolldown": "^1.5.0",
-		"typecatch": "^0.2.5"
+		"rolldown": "^1.5.0"
 	}
 }

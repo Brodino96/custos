@@ -1,4 +1,15 @@
 config
+**/config.json
+data
+backups
+**/*.backup
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/*-wal
+**/*-shm
+**/*-journal
+.env
 node_modules
 dist
 .gitignore

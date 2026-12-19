@@ -16,18 +16,16 @@ FROM base AS build
 COPY --from=install /temp/dev/node_modules node_modules
 COPY . .
 RUN bun install --frozen-lockfile
-RUN bun bundle
+RUN bun run bundle
 
 # copy production dependencies and source code into final image
 FROM base AS release
 COPY --from=install /temp/dev/node_modules node_modules
 COPY --from=build /usr/src/app/dist/* /usr/src/app/
-COPY --from=build /usr/src/app/config.example.json /usr/src/app/
 COPY --from=build /usr/src/app/entrypoint.sh /usr/src/app/
 
 # Make entrypoint script executable
-RUN chmod +x /usr/src/app/entrypoint.sh
+RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 
-# run the app (entrypoint runs as root to create config, then app runs as bun)
-EXPOSE 8080/tcp
-ENTRYPOINT ["/usr/src/app/entrypoint.sh", "bun", "run", "main.js"]
+ENTRYPOINT ["/usr/src/app/entrypoint.sh"]
+CMD ["bun", "run", "main.js"]

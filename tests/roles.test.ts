@@ -1,0 +1,230 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { EventEmitter } from "node:events"
+import type { GuildMember } from "discord.js"
+import example from "../config.example.json"
+import { openDatabase } from "../src/database/database"
+import type { Bot } from "../src/modules/bot"
+import JoinRoles from "../src/modules/joinRoles"
+import SwitchingRoles from "../src/modules/switchingRoles"
+import PersistentRoles from "../src/modules/persistentRoles"
+
+let db: ReturnType<typeof openDatabase>
+beforeEach(() => { db = openDatabase(example.bot.guildId, ":memory:") })
+afterEach(() => db.close())
+
+for (const name of ["joinRoles", "switchingRoles"] as const) {
+    test(`${name}: duplicate events do not extend timers; completion cannot erase a re-grant`, () => {
+        const repo = db[name]
+        const user = "999999999999999999"
+        const now = 1_800_000_000_123
+        expect(repo.schedule(user, "a", now, now + 1)).toBe(true)
+        expect(repo.schedule(user, "a", now + 1, now + 2)).toBe(false)
+        repo.schedule(user, "b", now, now + 2)
+        repo.schedule("other", "a", now, now + 2)
+        expect(repo.due(now)).toEqual([])
+        const timer = { userId: user, roleId: "a", assignedAt: now, dueAt: now + 1 }
+        expect(repo.due(now + 1)).toEqual([timer])
+        expect(repo.get(user, "a")).toEqual(timer)
+        repo.cancel(user, "a")
+        repo.schedule(user, "a", now + 2, now + 3)
+        repo.complete(timer)
+        expect(repo.get(user, "a")?.dueAt).toBe(now + 3)
+        repo.cancelUser(user)
+        expect(repo.due(now + 3).map(row => row.userId)).toEqual(["other"])
+    })
+}
+
+test("snapshot replacement is distinct, atomic and allows an empty snapshot", () => {
+    const repo = db.persistentRoles
+    repo.replace("u", ["a", "a", "b"])
+    repo.replace("other", ["x"])
+    expect(repo.list("u")).toEqual(["a", "b"])
+    expect(() => repo.replace("u", ["c", null as unknown as string])).toThrow()
+    expect(repo.list("u")).toEqual(["a", "b"])
+    repo.replace("u", [])
+    expect(repo.list("u")).toEqual([])
+    expect(repo.list("other")).toEqual(["x"])
+})
+
+function setup(...held: string[]) {
+    const config = structuredClone(example)
+    config.joinRoles.roles = ["temp", "temp", "second"]
+    config.moderation.warn.roles = ["warn"]
+    Object.assign(config.switchingRoles.roles, { old: ["a", "a", "b"], next: ["c"] })
+    const client = new EventEmitter()
+    const failures = new Set<string>()
+    const calls: string[] = []
+    const cache = new Map(held.map(id => [id, { id, managed: id === "managed" }]))
+    function call(action: string) {
+        calls.push(action)
+        if (failures.has(action)) throw new Error(action)
+    }
+    const guild = {
+        id: config.bot.guildId,
+        members: { fetch: async ({ user, force }: { user: string, force: boolean }): Promise<GuildMember> => {
+            if (!force || user !== "u") throw new Error("Expected a fresh member fetch")
+            call("fetch")
+            return member
+        } },
+        roles: { fetch: async (id: string) => {
+            call(`fetch:${id}`)
+            return { id, managed: id === "managed" }
+        } }
+    }
+    const member = {
+        id: "u", guild,
+        roles: {
+            cache,
+            add: async (id: string) => {
+                if (typeof id !== "string") throw new Error("Expected one role ID")
+                call(`+${id}`)
+                cache.set(id, { id, managed: false })
+            },
+            remove: async (id: string) => {
+                if (typeof id !== "string") throw new Error("Expected one role ID")
+                call(`-${id}`)
+                cache.delete(id)
+            }
+        }
+    } as unknown as GuildMember
+    const bot = { db, client, guild, config } as unknown as Bot
+    return {
+        calls, failures, cache, member, config, client,
+        join: new JoinRoles(bot, config), switching: new SwitchingRoles(bot, config),
+        persistent: new PersistentRoles(bot, config)
+    }
+}
+
+test("join tracks only successful temporary grants and retries failed grants independently", async () => {
+    const { join, member, calls, failures, config } = setup()
+    failures.add("+temp")
+    await join.memberJoined(member)
+    expect(db.joinRoles.get("u", "temp")).toBeNull()
+    const second = db.joinRoles.get("u", "second")!
+    expect(second.dueAt - second.assignedAt).toBe(config.joinRoles.duration * 86_400_000)
+    failures.clear()
+    await join.memberJoined(member)
+    expect(calls).toEqual(["+temp", "+second", "+temp"])
+    expect(db.joinRoles.get("u", "second")).toEqual(second)
+    await join.memberLeft(member)
+    expect(db.joinRoles.due(Number.MAX_SAFE_INTEGER)).toEqual([])
+})
+
+test("permanent joins never create expiry work", async () => {
+    const { join, member, config, calls } = setup()
+    config.joinRoles.expires = false
+    await join.memberJoined(member)
+    expect(calls).toEqual(["+temp", "+second"])
+    expect(db.joinRoles.due(Number.MAX_SAFE_INTEGER)).toEqual([])
+})
+
+test("expiry isolates failed removes, retains fetch failures and leaves future grants alone", async () => {
+    const { join, failures, cache } = setup("a", "b", "future", "unrelated")
+    for (const id of ["a", "b", "future"]) db.joinRoles.schedule("u", id, 0, id === "future" ? 3 : 2)
+    failures.add("-a")
+    await join.checkRoles(2)
+    expect(db.joinRoles.due(2).map(row => row.roleId)).toEqual(["a"])
+    failures.clear()
+    failures.add("fetch")
+    await join.checkRoles(2)
+    expect(db.joinRoles.due(2)).toHaveLength(1)
+    failures.clear()
+    await join.checkRoles(2)
+    expect(db.joinRoles.due(2)).toEqual([])
+    expect([...cache.keys()]).toEqual(["future", "unrelated"])
+})
+
+test("equal-count swaps cancel lost roles, ignore other guilds and do not extend duplicate events", async () => {
+    const { join, switching, client, member, config } = setup("next")
+    await join.init()
+    await switching.init()
+    const before = setup("old").member
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    db.joinRoles.schedule("u", "old", 1, 2)
+    client.emit("guildMemberUpdate", before, { ...member, guild: { id: "elsewhere" } })
+    expect(db.switchingRoles.get("u", "old")).not.toBeNull()
+    expect(db.switchingRoles.get("u", "next")).toBeNull()
+    client.emit("guildMemberUpdate", before, member)
+    expect(db.joinRoles.get("u", "old")).toBeNull()
+    expect(db.switchingRoles.get("u", "old")).toBeNull()
+    const timer = db.switchingRoles.get("u", "next")!
+    expect(timer.dueAt - timer.assignedAt).toBe(config.switchingRoles.duration * 86_400_000)
+    client.emit("guildMemberUpdate", before, member)
+    expect(db.switchingRoles.get("u", "next")).toEqual(timer)
+    await switching.memberLeft(member)
+    expect(db.switchingRoles.get("u", "next")).toBeNull()
+})
+
+test("partial switches retry safely, without stripping the source or replaying successful grants", async () => {
+    const { switching, calls, failures, cache } = setup("old", "unrelated")
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    failures.add("+b")
+    await switching.checkRoles(2)
+    expect(cache.has("old")).toBe(true)
+    expect(db.switchingRoles.due(2)).toHaveLength(1)
+    failures.clear()
+    failures.add("-old")
+    await switching.checkRoles(2)
+    expect(db.switchingRoles.due(2)).toHaveLength(1)
+    failures.clear()
+    await switching.checkRoles(2)
+    expect(calls).toEqual(["fetch", "+a", "+b", "fetch", "+b", "-old", "fetch", "-old"])
+    expect([...cache.keys()]).toEqual(["unrelated", "a", "b"])
+    expect(db.switchingRoles.due(2)).toEqual([])
+})
+
+test("a missing source or a cancellation during fetch never grants replacements", async () => {
+    const { switching, calls, cache } = setup()
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    await switching.checkRoles(2)
+    expect(db.switchingRoles.due(2)).toEqual([])
+    cache.set("old", { id: "old", managed: false })
+    db.switchingRoles.schedule("u", "old", 3, 4)
+    const pending = switching.checkRoles(4)
+    db.switchingRoles.cancel("u", "old")
+    db.switchingRoles.schedule("u", "old", 5, 6)
+    await pending
+    expect(calls).toEqual(["fetch", "fetch"])
+    expect(db.switchingRoles.get("u", "old")?.dueAt).toBe(6)
+})
+
+test("losing the source during a grant stops that switch but not other due work", async () => {
+    const { switching, cache, calls } = setup("old", "next")
+    db.switchingRoles.schedule("u", "old", 0, 1)
+    db.switchingRoles.schedule("u", "next", 0, 2)
+    const pending = switching.checkRoles(2)
+    // The fetch continuation starts the first grant before this microtask runs.
+    await Promise.resolve()
+    cache.delete("old")
+    db.switchingRoles.cancel("u", "old")
+    await pending
+    expect(calls).toEqual(["fetch", "+a", "fetch", "+c", "-next"])
+    expect(db.switchingRoles.due(2)).toEqual([])
+})
+
+test("snapshots exclude temporary, managed, warning and everyone roles; partial departures cannot clear them", async () => {
+    const { persistent, member, cache } = setup(example.bot.guildId, "warn", "temp", "managed", "keep")
+    await persistent.memberLeft(member)
+    expect(db.persistentRoles.list("u")).toEqual(["keep"])
+    cache.clear()
+    await persistent.memberLeft({ ...member, partial: true } as unknown as GuildMember)
+    expect(db.persistentRoles.list("u")).toEqual(["keep"])
+    await persistent.memberLeft(member)
+    expect(db.persistentRoles.list("u")).toEqual([])
+})
+
+test("failed role fetches and adds preserve the snapshot without resurrecting temporary roles", async () => {
+    const { persistent, member, calls, failures } = setup()
+    const snapshot = ["a", "b", "c", "temp", "warn"]
+    db.persistentRoles.replace("u", snapshot)
+    failures.add("fetch:a")
+    failures.add("+b")
+    await persistent.memberJoined(member)
+    expect(db.persistentRoles.list("u")).toEqual(snapshot)
+    expect(calls).toEqual(["fetch:a", "fetch:b", "+b", "fetch:c", "+c"])
+    failures.clear()
+    calls.length = 0
+    await persistent.memberJoined(member)
+    expect(calls).toEqual(["fetch:a", "+a", "fetch:b", "+b"])
+    expect(db.persistentRoles.list("u")).toEqual([])
+})

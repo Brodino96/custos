@@ -1,0 +1,26 @@
+import type { Database } from "bun:sqlite"
+import initial from "./migrations/001_initial"
+import { writeTransaction } from "./transaction"
+
+// Append only: each position is a deployed user_version.
+const migrations = [initial]
+
+export function migrate(db: Database, guildId: string) {
+    writeTransaction(db, () => {
+        const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version
+        if (version < 0 || version > migrations.length) {
+            throw new Error(`Unsupported Custos database version ${version}`)
+        }
+        for (let i = version; i < migrations.length; i++) {
+            db.run(migrations[i]!)
+            db.run(`PRAGMA user_version = ${i + 1}`)
+        }
+        if (version === 0) {
+            db.query("INSERT INTO metadata (key, value) VALUES ('guild_id', ?)").run(guildId)
+        }
+        const owner = db.query<{ value: string }, []>("SELECT value FROM metadata WHERE key = 'guild_id'").get()
+        if (owner?.value !== guildId) {
+            throw new Error("Database guild does not match config. Check bot.guildId and the data directory.")
+        }
+    })
+}

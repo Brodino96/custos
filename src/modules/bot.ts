@@ -1,9 +1,8 @@
-import type { Guild, GuildMember, Interaction, PartialGuildMember, Role } from "discord.js"
+import type { Guild, GuildMember, Interaction, PartialGuildMember } from "discord.js"
 import { Client } from "discord.js"
-import { tryCatch } from "typecatch"
+import type { CustosDatabase } from "../database/database"
 import type { ConfigType } from "../utils/config"
 import Logger from "../utils/logger"
-import type { BotModuleMethod } from "../utils/types/botmodule"
 
 export class Bot {
 
@@ -12,9 +11,7 @@ export class Bot {
 	public modules: BotModule[] = []
 	public config: ConfigType
 
-	public moderators: Array<Role> = []
-
-	constructor(config: ConfigType) {
+	constructor(config: ConfigType, public readonly db: CustosDatabase) {
 		this.config = config
 		this.client = new Client({
 			intents: ["Guilds", "GuildMessages", "GuildMembers", "MessageContent"],
@@ -26,23 +23,11 @@ export class Bot {
 	 */
 	public async init() {
 
-		const { error: loginError } = await tryCatch(this.client.login(this.config.bot.token))
-		if (loginError) {
-			Logger.error(`Failed to login: ${loginError}`)
-			return process.exit(0)
-		}
-
-		Logger.success(`Bot ready! Logged in as ${this.client.user?.tag}`)
-		
-		const { data: guild, error: guildError } = await tryCatch(this.client.guilds.fetch(this.config.bot.guildId))
-		if (guildError) {
-			Logger.error(`Failed to fetch the guild with id: ${this.config.bot.guildId}, ${guildError}`)
-			return process.exit(0)
-		}
-
-		this.guild = guild
-		this.callModule("init")
+		await this.client.login(this.config.bot.token)
+		this.guild = await this.client.guilds.fetch(this.config.bot.guildId)
+		await Promise.all(this.modules.map(module => module.init()))
 		this.registerEvents()
+		Logger.success(`Bot ready! Logged in as ${this.client.user?.tag}`)
 	}
 
 	/**
@@ -50,19 +35,17 @@ export class Bot {
 	 */
 	private registerEvents() {
 
-		this.client.on("guildMemberAdd", async (member: GuildMember) => {
-			Logger.info(`Member [${member.user.displayName}] joined the server`)
-			this.callModule("memberJoined", member)
+		const guildId = this.config.bot.guildId
+		this.client.on("guildMemberAdd", member => {
+			if (member.guild.id === guildId) return this.dispatch(module => module.memberJoined(member))
 		})
 
-		this.client.on("guildMemberRemove", async (member: GuildMember | PartialGuildMember) => {
-			Logger.info(`Member [${member.user.displayName}] left the server`)
-			this.callModule("memberLeft", member)
+		this.client.on("guildMemberRemove", member => {
+			if (member.guild.id === guildId) return this.dispatch(module => module.memberLeft(member))
 		})
 
-		//@ts-ignore
-		this.client.on("interactionCreate", async (interaction: Interaction) => {
-			this.callModule("contextInteraction", interaction)
+		this.client.on("interactionCreate", interaction => {
+			if (interaction.guildId === guildId) return this.dispatch(module => module.contextInteraction(interaction))
 		})
 	}
 
@@ -70,7 +53,7 @@ export class Bot {
 	 * Checks if the user passed is a moderator
 	 * @param member Discord user
 	 */
-	public async isModerator(member: GuildMember | PartialGuildMember) {
+	public isModerator(member: GuildMember | PartialGuildMember) {
 		for (const role of this.config.moderation.moderatorRoles) {
 			if (member.roles.cache.has(role)) {
 				return true
@@ -79,26 +62,22 @@ export class Bot {
 		return false
 	}
 
-	/**
-	 * This is cursed, do not try and modify this shit  
-	 * It has a mind of his own  
-	 * This is the type of shit Microsoft sniffs before releasing another low tier Xbox
-	 */
-	private callModule<T extends BotModuleMethod>(methodName: T, ...args:Parameters<BotModule[T]>): Promise<Awaited<ReturnType<BotModule[T]>>[]> {
-		return Promise.all(
-			this.modules.map(module => {
-				// This explicit casting helps TypeScript understand how to apply the arguments
-				const method = module[methodName] as (...methodArgs: Parameters<BotModule[T]>) => ReturnType<BotModule[T]>
-				return method.apply(module, args) as ReturnType<BotModule[T]>;
-			})
-		)
+	// Run handlers for one event in order so role updates don't compete.
+	private async dispatch(handle: (module: BotModule) => Promise<void>) {
+		for (const module of this.modules) {
+			try {
+				await handle(module)
+			} catch (error) {
+				Logger.error(`${module.constructor.name}: ${error}`)
+			}
+		}
 	}
 
 	/**
 	 * Adds a module to the bot  
 	 * Ask [Dreaming-Codes](https://github.com/Dreaming-Codes) if you want to know how it works
 	 */
-	public async addModule(module: new (bot: Bot, config: ConfigType) => BotModule) {
+	public addModule(module: new (bot: Bot, config: ConfigType) => BotModule) {
 		this.modules.push(new module(this, this.config))
 	}
 

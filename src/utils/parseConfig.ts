@@ -1,4 +1,5 @@
 import example from "../../config.example.json"
+import { parseConfigDuration as duration } from "./duration"
 import { validateRoleAssignments } from "./roles"
 import type { DeepReadonly } from "./types/readonly"
 
@@ -15,9 +16,10 @@ export type ConfigType = DeepReadonly<{
         roles: Record<string, string[]>, duration: number, temp: { first: string, second: string }
     }
     moderation: {
+        announcementChannelId?: string | null
         moderatorRoles: string[]
-        warn: RoleFeature & { canExpire: boolean, expiresAfter: number, ban: Feature & { banMessage: string } }
-        exile: RoleFeature & { stripRoles: boolean }
+        warn: Feature & { roleId: string }
+        exile: Feature & { roleId?: string, restrictedRoles: string[] }
     }
 }>
 
@@ -30,7 +32,19 @@ function section(input: unknown, path: string, keys?: string[]): Record<string, 
     if (!input || typeof input !== "object" || Array.isArray(input)) invalid(path, "expected an object")
     if (keys) {
         for (const key of Object.keys(input)) {
-            if (!keys.includes(key)) invalid(`${path}.${key}`, "unknown setting")
+            if (keys.includes(key)) continue
+            const field = `${path}.${key}`
+            if (field === "moderation.warn.roles") invalid(field, "obsolete; set moderation.warn.roleId to one Warned role ID")
+            if (field === "moderation.exile.roles" || field === "moderation.exile.stripRoles") {
+                invalid(field, "obsolete; explicitly choose moderation.exile.restrictedRoles to remove, not roles to grant")
+            }
+            if (field === "moderation.warn.canExpire" || field === "moderation.warn.expiresAfter") {
+                invalid(field, "obsolete; remove this setting and specify a duration per warning")
+            }
+            if (path.startsWith("moderation") && ["ban", "autoBan", "autoEscalation", "banMessage"].includes(key)) {
+                invalid(field, "obsolete; remove this setting, automatic escalation is no longer supported")
+            }
+            invalid(field, "unknown setting")
         }
     }
     return input as Record<string, unknown>
@@ -40,21 +54,6 @@ function flag(value: unknown, path: string, fallback = false): boolean {
     if (value === undefined) return fallback
     if (typeof value !== "boolean") invalid(path, "expected true or false")
     return value
-}
-
-const units = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }
-
-function duration(value: unknown, path: string, fallback: number): number {
-    if (value === undefined) return fallback
-    const polling = path === "checkInterval"
-    const scale = polling ? units.h : units.d
-    const match = typeof value === "string" && /^(\d+(?:\.\d+)?)([smhdw])$/.exec(value)
-    const ms = match ? Number(match[1]) * units[match[2] as keyof typeof units]
-        : typeof value === "number" ? value * scale : NaN
-    if (!Number.isFinite(ms) || ms < 1 || ms > (polling ? 2_147_483_647 : 8_640_000_000_000_000)) {
-        invalid(path, `expected a positive duration (e.g. 15m, 2h, 30d)${polling ? " up to 2147483647ms" : ""}`)
-    }
-    return Math.round(ms) / scale
 }
 
 function snowflake(value: unknown, path: string): string {
@@ -67,13 +66,14 @@ function snowflake(value: unknown, path: string): string {
 export function parseConfig(input: unknown, envToken?: string): ConfigType {
     const root = section(input, "root", Object.keys(example))
     if (root.$schema !== undefined && typeof root.$schema !== "string") invalid("$schema", "expected a string")
-    const bot = section(root.bot, "bot", Object.keys(example.bot))
+    // Older configs may still contain credentials and a client ID. Never generate either.
+    const bot = section(root.bot, "bot", ["guildId", "token", "clientId"])
     const guildId = snowflake(bot.guildId, "bot.guildId")
     if (guildId === example.bot.guildId) invalid("bot.guildId", "replace the example guild ID")
     const clientId = bot.clientId === undefined ? undefined : snowflake(bot.clientId, "bot.clientId")
     const token = envToken?.trim() || bot.token
-    if (typeof token !== "string" || !token.trim() || token.trim() === example.bot.token) {
-        invalid("bot.token", "set DISCORD_TOKEN or provide a nonempty bot token")
+    if (typeof token !== "string" || !token.trim() || token.trim() === "PUT-YOUR-DISCORD-BOT-TOKEN-HERE") {
+        throw new Error("Set DISCORD_TOKEN in .env or the environment before starting Custos.")
     }
 
     function roleId(value: unknown, path: string) {
@@ -114,11 +114,6 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
     const mod = section(root.moderation, "moderation", Object.keys(example.moderation))
     const warn = feature(mod.warn, "moderation.warn", example.moderation.warn)
     const exile = feature(mod.exile, "moderation.exile", example.moderation.exile)
-    const ban = feature(warn.data.ban, "moderation.warn.ban", example.moderation.warn.ban)
-    const banMessage = ban.data.banMessage === undefined ? example.moderation.warn.ban.banMessage : ban.data.banMessage
-    if (typeof banMessage !== "string" || !banMessage.trim() || banMessage.length > 512) {
-        invalid("moderation.warn.ban.banMessage", "expected 1–512 characters")
-    }
     const moderators = mod.moderatorRoles
     const optionalEmpty = moderators === undefined || (Array.isArray(moderators) && !moderators.length)
     const moderatorRoles = exile.enabled || (warn.enabled && !optionalEmpty)
@@ -138,16 +133,17 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
             duration: duration(switching.data.duration, "switchingRoles.duration", 30),
         },
         moderation: {
+            announcementChannelId: mod.announcementChannelId == null ? null
+                : snowflake(mod.announcementChannelId, "moderation.announcementChannelId"),
             moderatorRoles,
             warn: {
-                enabled: warn.enabled, roles: warn.enabled ? roleList(warn.data.roles, "moderation.warn.roles") : [],
-                canExpire: flag(warn.data.canExpire, "moderation.warn.canExpire", true),
-                expiresAfter: duration(warn.data.expiresAfter, "moderation.warn.expiresAfter", 364),
-                ban: { enabled: ban.enabled, banMessage },
+                enabled: warn.enabled,
+                roleId: warn.enabled ? roleId(warn.data.roleId, "moderation.warn.roleId") : "",
             },
             exile: {
-                enabled: exile.enabled, roles: exile.enabled ? roleList(exile.data.roles, "moderation.exile.roles") : [],
-                stripRoles: flag(exile.data.stripRoles, "moderation.exile.stripRoles"),
+                enabled: exile.enabled,
+                ...(exile.data.roleId === undefined ? {} : { roleId: roleId(exile.data.roleId, "moderation.exile.roleId") }),
+                restrictedRoles: exile.enabled ? roleList(exile.data.restrictedRoles, "moderation.exile.restrictedRoles") : [],
             },
         },
     }

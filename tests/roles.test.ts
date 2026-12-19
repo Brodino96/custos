@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { ApplicationCommandType, type ChatInputCommandInteraction, type GuildMember } from "discord.js"
-import example from "../config.example.json"
+import { ApplicationCommandType, type ChatInputCommandInteraction, type Client, type GuildMember } from "discord.js"
+import { example } from "./fixtures"
 import { openDatabase } from "../src/database/database"
-import type { Bot } from "../src/core/bot"
+import { Bot } from "../src/core/bot"
 import JoinRoles from "../src/modules/joinRoles"
 import SwitchingRoles from "../src/modules/switchingRoles"
 import PersistentRoles from "../src/modules/persistentRoles"
@@ -49,7 +49,7 @@ function setup(...held: string[]) {
     const config = structuredClone(example)
     config.persistentRoles.enabled = true
     config.joinRoles.roles = ["temp", "temp", "second"]
-    config.moderation.warn.roles = ["warn"]
+    config.moderation.warn.roleId = "warn"
     Object.assign(config.switchingRoles.roles, { old: ["a", "a", "b"], next: ["c"] })
     config.switchingRoles.temp = { first: "old", second: "a" }
     const failures = new Set<string>()
@@ -87,13 +87,19 @@ function setup(...held: string[]) {
             }
         }
     } as unknown as GuildMember
-    const bot = { db, guild, config } as unknown as Bot
+    const restricted = new Set<string>()
+    const pending = new Set<string>()
+    const bot = new Bot(config, db, {} as Client)
+    Object.defineProperty(bot, "guild", { value: guild })
+    const join = new JoinRoles(bot, config)
     const switching = new SwitchingRoles(bot, config)
+    bot.restrictsRole = (_, id) => restricted.has(id)
+    bot.ownsRole = (user, id) => id === config.moderation.warn.roleId || pending.has(id) || restricted.has(id)
+        || join.ownsRole(user, id) || switching.ownsRole(user, id)
     const execute = switching.commands[0]!.execute as (interaction: ChatInputCommandInteraction) => Promise<string>
     const updateRole = (guildId = guild.id, id = member.id) => execute({ guildId, user: { id } } as ChatInputCommandInteraction)
     return {
-        calls, failures, cache, member, config, updateRole, switching,
-        join: new JoinRoles(bot, config),
+        bot, restricted, pending, calls, failures, cache, member, config, updateRole, switching, join,
         persistent: new PersistentRoles(bot, config)
     }
 }
@@ -295,4 +301,92 @@ test("failed role fetches and adds preserve the snapshot without resurrecting te
     await persistent.memberJoined(member)
     expect(calls).toEqual(["fetch:a", "+a", "fetch:b", "+b"])
     expect(db.persistentRoles.list("u")).toEqual([])
+})
+
+test("fallback snapshots respect owners, including permanent joins, but not inactive mappings or completed targets", async () => {
+    const { member, persistent, switching, join, pending, restricted, cache, config } = setup(
+        "temp", "old", "next", "a", "warn", "pending", "blocked", "other",
+    )
+    config.joinRoles.expires = false
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    pending.add("pending")
+    restricted.add("blocked")
+    expect(join.ownsRole("u", "temp")).toBe(true)
+    expect(switching.ownsRole("u", "old")).toBe(true)
+    expect(switching.ownsRole("v", "old")).toBe(false)
+    await persistent.memberLeft(member)
+    await switching.memberLeft(member)
+    cache.clear()
+    await persistent.memberJoined(member)
+    expect([...cache.keys()].sort()).toEqual(["a", "next", "other"])
+    expect(switching.ownsRole("u", "old")).toBe(false)
+})
+
+test("queued grants observe restrictions at execution and cannot turn skipped roles into retry claims", async () => {
+    const { bot, member, join, persistent, switching, restricted, cache, failures, calls } = setup()
+    db.persistentRoles.replace("u", ["blocked", "ok"])
+    failures.add("+ok")
+    const release = Promise.withResolvers<void>()
+    const moderation = bot.withMember("u", async () => {
+        await release.promise
+        for (const id of ["temp", "blocked", "old"]) restricted.add(id)
+    })
+    const grants = [join.memberJoined(member), persistent.memberJoined(member), switching.memberUpdated(member, setup("old").member)]
+    await Promise.resolve()
+    expect(calls).toEqual([])
+    release.resolve()
+    await Promise.all([moderation, ...grants])
+    expect(db.joinRoles.get("u", "temp")).toBeNull()
+    expect(db.switchingRoles.get("u", "old")).toBeNull()
+    expect(db.persistentRoles.list("u")).toEqual(["ok"])
+    restricted.clear()
+    failures.clear()
+    await persistent.memberJoined(member)
+    expect([...cache.keys()]).toEqual(["second", "ok"])
+})
+
+test("restricted removals, departure and regrant preserve original deadlines without bypassing the source", async () => {
+    const { member, join, switching, restricted, updateRole, calls, cache } = setup()
+    const before = setup("temp", "old").member
+    db.joinRoles.schedule("u", "temp", 1, 2)
+    db.switchingRoles.schedule("u", "old", 1, 2)
+    restricted.add("temp")
+    restricted.add("old")
+    restricted.add("second")
+    for (const module of [join, switching]) {
+        await module.memberUpdated(before, member)
+        await module.memberLeft(member)
+        await module.checkRoles(2)
+    }
+    await join.memberJoined(member)
+    expect(await updateRole()).not.toBe("Role updated!")
+    expect(calls).toEqual([])
+    restricted.clear()
+    cache.set("old", { id: "old", managed: false })
+    cache.set("temp", { id: "temp", managed: false })
+    await switching.memberUpdated(setup().member, member)
+    expect(db.switchingRoles.get("u", "old")?.dueAt).toBe(2)
+    expect(db.joinRoles.get("u", "temp")?.dueAt).toBe(2)
+    await join.checkRoles(2)
+    await switching.checkRoles(2)
+    expect([...cache.keys()]).toEqual(["a", "b"])
+})
+
+test("a blocked destination pauses the whole switch under the same member lock for command and tick", async () => {
+    const { member, bot, updateRole, switching, restricted, calls, cache } = setup("old")
+    db.switchingRoles.schedule(member.id, "old", 1, 2)
+    const release = Promise.withResolvers<void>()
+    const moderation = bot.withMember(member.id, async () => { await release.promise; restricted.add("b") })
+    const command = updateRole()
+    const tick = switching.checkRoles(2)
+    await Promise.resolve()
+    expect(calls).toEqual([])
+    release.resolve()
+    await Promise.all([moderation, tick])
+    expect(await command).not.toBe("Role updated!")
+    expect([...cache.keys()]).toEqual(["old"])
+    expect(db.switchingRoles.due(2).map(timer => timer.roleId)).toEqual(["old"])
+    restricted.clear()
+    await switching.checkRoles(2)
+    expect([...cache.keys()]).toEqual(["a", "b"])
 })

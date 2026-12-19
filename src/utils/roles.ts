@@ -1,7 +1,7 @@
 import type { Guild } from "discord.js"
 import type { ConfigType } from "./config"
 
-type RoleUse = "moderator" | "warn" | "exile" | "join" | "source" | "target"
+type RoleUse = "moderator" | "marker" | "exile" | "join" | "source" | "target"
 type Reference = { id: string, field: string, use: RoleUse }
 
 function references({ moderation, joinRoles, switchingRoles }: ConfigType): Reference[] {
@@ -13,8 +13,10 @@ function references({ moderation, joinRoles, switchingRoles }: ConfigType): Refe
     if (moderation.warn.enabled || moderation.exile.enabled) {
         add("moderator", "moderation.moderatorRoles", moderation.moderatorRoles)
     }
-    if (moderation.warn.enabled) add("warn", "moderation.warn.roles", moderation.warn.roles)
-    if (moderation.exile.enabled) add("exile", "moderation.exile.roles", moderation.exile.roles)
+    for (const kind of ["warn", "exile"] as const) {
+        const { enabled, roleId } = moderation[kind]
+        if (enabled && roleId) refs.push({ id: roleId, field: `moderation.${kind}.roleId`, use: "marker" })
+    }
     if (joinRoles.enabled) add("join", "joinRoles.roles", joinRoles.roles)
     if (switchingRoles.enabled) {
         // The parser guarantees that any temp pair is already an edge here.
@@ -24,6 +26,8 @@ function references({ moderation, joinRoles, switchingRoles }: ConfigType): Refe
             add("target", field, targets)
         }
     }
+    // Check restrictions last so they cannot hide conflicts between grants.
+    if (moderation.exile.enabled) add("exile", "moderation.exile.restrictedRoles", moderation.exile.restrictedRoles)
     return refs
 }
 
@@ -48,6 +52,7 @@ function checkCycles(graph: Readonly<Record<string, readonly string[]>>): void {
 export function validateRoleAssignments(config: ConfigType): void {
     const seen = new Map<string, Reference>()
     for (const ref of references(config)) {
+        if (ref.id === config.bot.guildId) throw new Error(`${ref.field}: @everyone is not allowed`)
         const previous = seen.get(ref.id)
         if (!previous) {
             seen.set(ref.id, ref)
@@ -56,6 +61,7 @@ export function validateRoleAssignments(config: ConfigType): void {
         // A join grant or a previous switch can start a timer. Multiple paths may converge.
         if (ref.use === "source" && (previous.use === "join" || previous.use === "target")) continue
         if (ref.use === "target" && (previous.use === "source" || previous.use === "target")) continue
+        if (ref.use === "exile" && ["join", "source", "target"].includes(previous.use)) continue
         throw new Error(`${ref.field} conflicts with ${previous.field}: use different roles instead of ${ref.id}`)
     }
     if (config.switchingRoles.enabled) checkCycles(config.switchingRoles.roles)

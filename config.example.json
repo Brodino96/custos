@@ -2,9 +2,7 @@
     "$schema": "./config.schema.json",
     "checkInterval": 2,
     "bot": {
-        "token": "PUT-YOUR-DISCORD-BOT-TOKEN-HERE",
-        "guildId": "111111111111111111",
-        "clientId": "111111111111111111"
+        "guildId": "111111111111111111"
     },
     "joinRoles": {
         "enabled": false,
@@ -31,27 +29,20 @@
         "enabled": false
     },
     "moderation": {
+        "announcementChannelId": null,
         "moderatorRoles": [
             "444444444444444444"
         ],
         "warn": {
             "enabled": false,
-            "roles": [
-                "555555555555555555"
-            ],
-            "canExpire": true,
-            "expiresAfter": 364,
-            "ban": {
-                "enabled": false,
-                "banMessage": "You've been banned for reaching too many warns"
-            }
+            "roleId": "555555555555555555"
         },
         "exile": {
             "enabled": false,
-            "roles": [
+            "roleId": "999999999999999999",
+            "restrictedRoles": [
                 "666666666666666666"
-            ],
-            "stripRoles": false
+            ]
         }
     }
 }

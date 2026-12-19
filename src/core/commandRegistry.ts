@@ -18,10 +18,17 @@ type CommandData =
 
 type Definition<D extends CommandData> = {
 	data: D
+	interactive?: false
 	execute: (interaction: Interactions[D["type"]]) => Promise<string>
 }
 
-export type Command = { [D in CommandData as D["type"]]: Definition<D> }[keyof Interactions]
+type InteractiveCommand = {
+	data: Extract<CommandData, { type: ApplicationCommandType.ChatInput }>
+	interactive: true
+	execute: (interaction: ChatInputCommandInteraction) => Promise<void>
+}
+
+export type Command = InteractiveCommand | { [D in CommandData as D["type"]]: Definition<D> }[keyof Interactions]
 
 function key(type: ApplicationCommandType, name: string) {
 	return `${type}:${name}`
@@ -50,6 +57,7 @@ export class CommandRegistry {
 
 	// Infer the callback from data.type even though the discriminant is nested.
 	add<D extends CommandData>(command: Definition<D>): void
+	add(command: InteractiveCommand): void
 	add(command: Command): void
 	add(command: Command): void {
 		const id = key(command.data.type, command.data.name)
@@ -76,6 +84,15 @@ export class CommandRegistry {
 		const id = key(interaction.commandType, interaction.commandName)
 		const command = this.commands.get(id)
 		if (!command) return
+		if (command.interactive) {
+			// A modal must be the initial response; the handler owns acknowledgement.
+			try {
+				await command.execute(interaction as ChatInputCommandInteraction)
+			} catch {
+				Logger.error(`Failed to execute interactive command ${id}`)
+			}
+			return
+		}
 
 		try {
 			await interaction.deferReply({ flags: MessageFlags.Ephemeral })

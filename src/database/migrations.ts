@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite"
 import initial from "./migrations/001_initial"
+import cases from "./migrations/002_cases"
 
 // Append only: each position is a deployed user_version.
-const migrations = [initial]
+const migrations = [initial, cases]
 
 export function migrate(db: Database, guildId: string) {
     db.transaction(() => {

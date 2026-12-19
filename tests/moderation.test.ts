@@ -1,304 +1,426 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { GuildMember, Interaction } from "discord.js"
-import { ApplicationCommandType } from "discord.js"
-import example from "../config.example.json"
-import type { Bot } from "../src/core/bot"
+import { ApplicationCommandType, type Client, type GuildMember, type Interaction } from "discord.js"
+import { example } from "./fixtures"
+import { Bot } from "../src/core/bot"
 import { CommandRegistry } from "../src/core/commandRegistry"
-import { Permissions } from "../src/core/permissions"
-import Warns from "../src/modules/warns"
-import Exile from "../src/modules/exile"
 import { openDatabase } from "../src/database/database"
+import Exile from "../src/modules/exile"
+import Warns from "../src/modules/warns"
+import PersistentRoles from "../src/modules/persistentRoles"
+
+const actor = "actor"
+const target = "target"
+const warning = "warning"
+const exiled = "exiled"
+const original = "original"
+const later = "later"
+const unrelated = "unrelated"
 
 let db: ReturnType<typeof openDatabase>
-beforeEach(() => { db = openDatabase("111111111111111111", ":memory:") })
+beforeEach(() => { db = openDatabase(example.bot.guildId, ":memory:") })
 afterEach(() => db.close())
 
-test("warnings enforce per-user capacity, stable FIFO order and inclusive, non-destructive expiry", () => {
-    const warnings = db.warnings
-    const user = "999999999999999999"
-    const now = 1_750_000_000_123
-    expect(warnings.add(user, "mod", 0)).toBeNull()
-    const first = warnings.add(user, "mod", 2, now, now + 1, "don't spam")!
-    const second = warnings.add(user, "mod", 2, now)!
-    expect(first).toMatchObject({ user_id: user, moderator_id: "mod", created_at: now, reason: "don't spam" })
-    expect(warnings.add(user, "mod", 2)).toBeNull()
-    expect(warnings.add("other", "mod", 1)).not.toBeNull()
-    expect(warnings.dueUsers(now)).toEqual([])
-    expect(warnings.dueUsers(now + 1)).toEqual([user])
-    expect(warnings.list(user)).toEqual([first, second])
-    expect(warnings.remove(first.id)).toBe(true)
-    expect(warnings.remove(first.id)).toBe(false)
-    expect(warnings.dueUsers(now + 2)).toEqual([])
-    expect(warnings.clear(user)).toBe(1)
-    expect(warnings.list("other")).toHaveLength(1)
-})
-
-test("only one active exile; stale readmission cannot end a later exile", () => {
-    const exiles = db.exiles
-    const first = exiles.add("u", "mod", ["a", "b"], 10, "spam")!
-    expect(exiles.add("u", "other", [])).toBeNull()
-    expect(exiles.getActive("u")).toEqual(first)
-    expect(JSON.parse(first.previous_roles)).toEqual(["a", "b"])
-    expect(exiles.end(first.id, "other", 20)).toMatchObject({ ended_by: "other", ended_at: 20, reason: "spam" })
-    expect(exiles.getActive("u")).toBeNull()
-    const next = exiles.add("u", "mod", [])!
-    expect(exiles.end(first.id, "other")).toBeNull()
-    expect(exiles.getActive("u")).toEqual(next)
-})
-
-async function setup() {
+function setup() {
     const config = structuredClone(example)
-    config.moderation.moderatorRoles = ["mod"]
-    config.moderation.warn.roles = ["w1", "w2", "w3"]
-    config.moderation.warn.canExpire = false
-    config.moderation.warn.ban.enabled = true
-    config.moderation.exile.roles = ["e1", "e2"]
-    config.moderation.exile.stripRoles = true
-    const state = { mod: true, admin: false, fail: "", manageable: true, editable: true, bannable: true }
-    const calls: string[] = []
-    const registered: string[] = []
-    const cache = new Map<string, { id: string, editable?: boolean }>()
-    function call(method: string) {
-        calls.push(method)
-        if (state.fail === method) throw new Error(`Discord ${method} failed`)
+    config.persistentRoles.enabled = false
+    config.moderation = {
+        announcementChannelId: null,
+        moderatorRoles: ["mod"],
+        warn: { enabled: true, roleId: warning },
+        exile: { enabled: true, roleId: exiled, restrictedRoles: [original, later] },
     }
-    function change(method: string, roles: { id: string } | { id: string }[]): GuildMember {
-        call(method)
-        if (method === "set") cache.clear()
-        for (const role of Array.isArray(roles) ? roles : [roles]) {
-            if (method === "remove") cache.delete(role.id)
-            else cache.set(role.id, role)
-        }
+
+    const state = {
+        moderator: true, admin: false, hierarchy: 1, manageable: true,
+        manageRoles: true, absent: false, fail: "",
+    }
+    const calls: string[] = []
+    const roles = new Map([warning, exiled, original, later, unrelated, "mod"].map(id => [id, { id, editable: true }]))
+    const held = new Map<string, { id: string, editable: boolean }>()
+    function grant(id: string) {
+        const role = roles.get(id)
+        if (!role) throw new Error(`Unknown role: ${id}`)
+        held.set(id, role)
+    }
+    grant(original)
+    grant(unrelated)
+
+    const user = (id: string) => ({ id, bot: false, username: id })
+    const fakeClient = { users: { fetch: async (id: string) => user(id) } } as unknown as Client
+    const guild = {
+        id: config.bot.guildId, ownerId: "owner",
+        roles: { cache: roles, fetch: async (id: string) => roles.get(id) },
+        members: {
+            me: { id: "bot", permissions: { has: (name: string) => name !== "ManageRoles" || state.manageRoles } },
+            fetch: async (request: string | { user: string, force: true }): Promise<GuildMember> => {
+                const id = typeof request === "string" ? request : request.user
+                if (id === actor) return moderator
+                if (id === target && !state.absent) return member
+                throw { code: 10007 }
+            },
+            ban: async () => { calls.push("ban") },
+        },
+    }
+    const moderator = {
+        id: actor, guild, user: user(actor),
+        permissions: { has: (name: string) => name === "Administrator" && state.admin },
+        roles: {
+            get cache() { return new Set(state.moderator ? ["mod"] : []) },
+            highest: { comparePositionTo: () => state.hierarchy },
+        },
+    } as unknown as GuildMember
+
+    async function change(action: "add" | "remove", id: string): Promise<GuildMember> {
+        const call = `${action}:${id}`
+        calls.push(call)
+        if (call === state.fail) throw new Error(`Discord failed: ${call}`)
+        if (action === "add") grant(id)
+        else held.delete(id)
         return member
     }
-    const member = {
-        id: "target",
-        get manageable() { return state.manageable },
-        get bannable() { return state.bannable },
-        ban: async () => call("ban"),
-        roles: {
-            cache,
-            add: async (role: { id: string }) => change("add", role),
-            remove: async (role: { id: string }) => change("remove", role),
-            set: async (roles: { id: string }[]) => change("set", roles)
-        }
-    } as unknown as GuildMember
-    const guild = {
-        id: "guild",
-        ownerId: "owner",
-        roles: { fetch: async (id: string) => ({ id, get editable() { return state.editable } }) },
-        members: {
-            me: { id: "bot", permissions: { has: () => true } },
-            fetch: async (id: string) => {
-                call(`fetch:${id}`)
-                if (id !== "actor") return member
-                return {
-                    id, permissions: { has: () => state.admin },
-                    roles: { cache: new Set(state.mod ? ["mod"] : []), highest: { comparePositionTo: () => 1 } }
-                }
-            }
-        }
+    function makeMember(cache: typeof held): GuildMember {
+        return {
+            id: target, guild, user: user(target),
+            get manageable() { return state.manageable },
+            bannable: true, kickable: true, moderatable: true,
+            ban: guild.members.ban,
+            kick: async () => { calls.push("kick") },
+            timeout: async () => { calls.push("timeout") },
+            roles: {
+                cache, highest: { id: "highest" },
+                add: (id: string) => change("add", id),
+                remove: (id: string) => change("remove", id),
+            },
+        } as unknown as GuildMember
     }
-    Object.assign(member, { guild })
-    const bot = { db, config, guild, permissions: new Permissions(config) } as unknown as Bot
-    const warns = new Warns(bot)
-    const exile = new Exile(bot)
-    await Promise.all([warns.init(), exile.init()])
-    const registry = new CommandRegistry()
-    for (const cmd of [...warns.commands, ...exile.commands]) {
-        registry.add(cmd)
-        registered.push(cmd.data.name)
+    const member = makeMember(held)
+    const bot = new Bot(config, db, fakeClient)
+    Object.defineProperty(bot, "guild", { value: guild })
+    return {
+        bot, config, moderator, warns: new Warns(bot), exile: new Exile(bot), member, state, calls, held, grant,
+        snapshot: () => makeMember(new Map(held)),
     }
-    async function command(commandName: string) {
-        const replies: string[] = []
-        const interaction = {
-            commandName, user: { id: "actor" }, targetId: member.id,
-            guildId: guild.id, commandType: ApplicationCommandType.User,
-            isCommand: () => true,
-            deferReply: async () => {},
-            editReply: async (content: string) => replies.push(content)
-        } as unknown as Interaction
-        await registry.handle(interaction)
-        return replies
-    }
-    return { warns, command, member, state, cache, calls, registered, config }
 }
 
-test("register once per command, ignore unrelated commands and distinguish admins from moderators", async () => {
-    const { command, registered, calls, state } = await setup()
-    expect(registered.sort()).toEqual(["Add Warn", "Exile add", "Exile info", "Exile remove", "Remove Warn"])
-    expect(await command("Other")).toEqual([])
+test("warnings have no capacity or automatic punishment and share one role until the last removal", async () => {
+    const { warns, calls, held } = setup()
+    const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+        warns.add(actor, target, `warning ${i}`, null)))
+    const ids = results.map(({ row }) => row.id)
+    expect(new Set(ids).size).toBe(12)
+    expect(results.every(result => !result.pending)).toBe(true)
+    expect((await warns.history(actor, target)).filter(row => row.ended_at === null)).toHaveLength(12)
+    expect(calls).toEqual([`add:${warning}`])
+    expect(db.exiles.list(target)).toEqual([])
+    expect(warns.ownsRole(target, warning)).toBe(true)
+
+    const selected = ids[5]
+    expect(await warns.remove(actor, target, selected)).toMatchObject({
+        pending: false, row: { id: selected, ended_by: actor, end_reason: "removed" },
+    })
+    const history = await warns.history(actor, target)
+    expect(history).toHaveLength(12)
+    expect(history.filter(row => row.ended_at !== null).map(row => row.id)).toEqual([selected])
+    await expect(warns.remove(actor, target, selected)).rejects.toThrow()
+    expect(held.has(warning)).toBe(true)
+    for (const id of ids) if (id !== selected) await warns.remove(actor, target, id)
+    expect(held.has(warning)).toBe(false)
+    expect(calls).toEqual([`add:${warning}`, `remove:${warning}`])
+})
+
+test("warnings and exile enforce and release their roles independently", async () => {
+    const { warns, exile, held } = setup()
+    const warn = await warns.add(actor, target, "spam", null)
+    const banishment = await exile.add(actor, target, "raid", null)
+    expect(held.has(warning)).toBe(true)
+    expect(held.has(original)).toBe(false)
+    expect(exile.restrictsRole(target, original)).toBe(true)
+    expect(exile.restrictsRole(target, later)).toBe(true)
+    expect(exile.restrictsRole(target, warning)).toBe(false)
+    await warns.remove(actor, target, warn.row.id)
+    expect([...held.keys()]).toEqual([unrelated, exiled])
+    await warns.add(actor, target, "another warning", null)
+    await exile.remove(actor, target, banishment.row.id)
+    expect(held.has(exiled)).toBe(false)
+    expect(held.has(original)).toBe(true)
+    expect(held.has(warning)).toBe(true)
+    expect(exile.restrictsRole(target, original)).toBe(false)
+})
+
+test("Exiled follows the case even with no original roles, including drift and expiry", async () => {
+    const { exile, held, member, snapshot, grant } = setup()
+    held.delete(original)
+    const { row } = await exile.add(actor, target, "temporary", 60_000)
+    expect(exile.ownsRole(target, exiled)).toBe(true)
+    expect(exile.restrictsRole(target, exiled)).toBe(false)
+    expect(held.has(exiled)).toBe(true)
+    expect(exile.roles(row.id)).toEqual([])
+    const before = snapshot()
+    held.delete(exiled)
+    await exile.memberUpdated(before, member)
+    expect(held.has(exiled)).toBe(true)
+    held.delete(exiled)
+    await exile.reconnect()
+    expect(held.has(exiled)).toBe(true)
+    await exile.checkRoles(row.expires_at!)
+    expect(held.has(exiled)).toBe(false)
+    const inactive = snapshot()
+    grant(exiled)
+    await exile.memberUpdated(inactive, member)
+    expect([...held.keys()]).toEqual([unrelated])
+})
+
+test("failed marker changes retry independently of restricted role changes", async () => {
+    const { exile, state, held } = setup()
+    state.fail = `add:${exiled}`
+    const { row, pending } = await exile.add(actor, target, "test", null)
+    expect(pending).toBe(true)
+    expect(held.has(original)).toBe(false)
+    state.fail = ""
+    await exile.checkRoles()
+    expect(held.has(exiled)).toBe(true)
+    state.fail = `remove:${exiled}`
+    expect((await exile.remove(actor, target, row.id)).pending).toBe(true)
+    expect(held.has(original)).toBe(true)
+    state.fail = ""
+    await exile.checkRoles()
+    expect(held.has(exiled)).toBe(false)
+    expect(db.exiles.isPending(target)).toBe(false)
+})
+
+test("duplicate exile and stale readmission cannot replace or close the current case", async () => {
+    const { exile, held } = setup()
+    const first = await exile.add(actor, target, "first", null)
+    await expect(exile.add(actor, target, "duplicate", null)).rejects.toThrow()
+    expect(await exile.history(actor, target)).toEqual([first.row])
+    await exile.remove(actor, target, first.row.id)
+    const next = await exile.add(actor, target, "second", null)
+    await expect(exile.remove(actor, target, first.row.id)).rejects.toThrow()
+    expect(db.exiles.getActive(target)).toEqual(next.row)
+    expect(held.has(original)).toBe(false)
+})
+
+test("only moderators can exile; administrators without a moderator role can manage warnings", async () => {
+    const { warns, exile, state, calls } = setup()
+    state.moderator = false
+    for (const service of [warns, exile]) {
+        await expect(service.add(actor, target, "denied", null)).rejects.toThrow()
+        await expect(service.history(actor, target)).rejects.toThrow()
+    }
     expect(calls).toEqual([])
-    state.mod = false
-    expect(await command("Add Warn")).toHaveLength(1)
-    expect(calls).toEqual(["fetch:actor"])
     state.admin = true
-    await command("Exile add")
-    expect(db.exiles.getActive("target")).toBeNull()
-    expect(await command("Add Warn")).toEqual(["User warned"])
-    expect(db.warnings.list("target")[0]?.moderator_id).toBe("actor")
+    await expect(exile.add(actor, target, "denied", null)).rejects.toThrow()
+    const { row } = await warns.add(actor, target, "spam", null)
+    expect(row).toMatchObject({ user_id: target, moderator_id: actor, reason: "spam", expires_at: null })
+    expect(await warns.history(actor, target)).toEqual([row])
+    state.admin = false
+    await expect(warns.remove(actor, target, row.id)).rejects.toThrow()
+    expect(db.warnings.hasActive(target)).toBe(true)
+    state.admin = true
+    expect((await warns.remove(actor, target, row.id)).pending).toBe(false)
 })
 
-test("failed role writes do not add or remove warnings; removal is oldest first", async () => {
-    const { command, state } = await setup()
-    state.fail = "add"
-    await command("Add Warn")
-    expect(db.warnings.list("target")).toEqual([])
-    state.fail = "remove"
-    await command("Add Warn")
-    await command("Add Warn")
-    const rows = db.warnings.list("target")
-    expect(rows).toHaveLength(2)
-    await command("Remove Warn")
-    expect(db.warnings.list("target")).toEqual(rows)
-    state.fail = ""
-    await command("Remove Warn")
-    expect(db.warnings.list("target")).toEqual([rows[1]])
-})
-
-test("only a successful over-limit ban clears warnings", async () => {
-    const { command, state, calls } = await setup()
-    for (let i = 0; i < 3; i++) await command("Add Warn")
-    expect(calls).not.toContain("ban")
-    state.bannable = false
-    await command("Add Warn")
-    expect(calls).not.toContain("ban")
-    expect(db.warnings.list("target")).toHaveLength(3)
-    state.bannable = true
-    state.fail = "ban"
-    await command("Add Warn")
-    expect(calls).toContain("ban")
-    expect(db.warnings.list("target")).toHaveLength(3)
-    state.fail = ""
-    await command("Add Warn")
-    expect(db.warnings.list("target")).toEqual([])
-})
-
-test("expiry survives fetch and removal failures and retries only the due rows", async () => {
-    const { warns, state, cache, config } = await setup()
-    config.moderation.warn.canExpire = true
-    db.warnings.add("target", "mod", 3, 1, 2)
-    db.warnings.add("target", "mod", 3, 2, 3)
-    const live = db.warnings.add("target", "mod", 3)!
-    for (const id of ["w1", "w2", "w3"]) cache.set(id, { id })
-    for (const failure of ["fetch:target", "remove"]) {
-        state.fail = failure
-        await warns.checkRoles()
-        expect(db.warnings.list("target")).toHaveLength(3)
-        expect(db.warnings.dueUsers()).toEqual(["target"])
+test("equal hierarchy, an unmanageable target or missing ManageRoles blocks writes before persistence", async () => {
+    const { warns, exile, state, calls } = setup()
+    for (const service of [warns, exile]) {
+        state.hierarchy = 0
+        await expect(service.add(actor, target, "peer", null)).rejects.toThrow()
+        state.hierarchy = 1
+        state.manageable = false
+        await expect(service.add(actor, target, "unmanageable", null)).rejects.toThrow()
+        state.manageable = true
+        state.manageRoles = false
+        await expect(service.add(actor, target, "missing permission", null)).rejects.toThrow()
+        state.manageRoles = true
     }
+    expect(db.warnings.list(target)).toEqual([])
+    expect(db.exiles.list(target)).toEqual([])
+    expect(calls).toEqual([])
+})
+
+test("updates and reconnect repair role drift without expanding the original exile snapshot", async () => {
+    const { warns, exile, member, snapshot, held, grant } = setup()
+    await warns.add(actor, target, "spam", null)
+    const { row } = await exile.add(actor, target, "raid", null)
+    expect(db.exiles.roles(row.id)).toEqual([original])
+    const before = snapshot()
+    held.delete(warning)
+    grant(later)
+    await warns.memberUpdated(before, member)
+    await exile.memberUpdated(before, member)
+    expect(held.has(warning)).toBe(true)
+    expect(held.has(later)).toBe(false)
+
+    held.delete(warning)
+    grant(original)
+    grant(later)
+    await warns.reconnect()
+    await exile.reconnect()
+    expect(held.has(warning)).toBe(true)
+    expect(held.has(original)).toBe(false)
+    expect(held.has(later)).toBe(false)
+    expect(db.exiles.roles(row.id)).toEqual([original])
+    await exile.remove(actor, target, row.id)
+    expect(held.has(original)).toBe(true)
+    expect(held.has(later)).toBe(false)
+    expect(held.has(unrelated)).toBe(true)
+})
+
+test("failed exile removal and restoration retain the case and retry on full sweeps", async () => {
+    const { exile, state, held } = setup()
+    state.fail = `remove:${original}`
+    const { row, pending } = await exile.add(actor, target, "raid", null)
+    expect(pending).toBe(true)
+    expect(db.exiles.getActive(target)).toEqual(row)
+    expect(db.exiles.roles(row.id)).toEqual([original])
+    expect(held.has(original)).toBe(true)
+    state.fail = ""
+    await exile.checkRoles()
+    expect(held.has(original)).toBe(false)
+
+    state.fail = `add:${original}`
+    const ended = await exile.remove(actor, target, row.id)
+    expect(ended).toMatchObject({ pending: true, row: { id: row.id, end_reason: "removed", ended_by: actor } })
+    expect(db.exiles.list(target)).toEqual([ended.row])
+    expect(db.exiles.pendingRoles(target)).toEqual([original])
+    expect(held.has(original)).toBe(false)
+    state.fail = ""
+    await exile.checkRoles()
+    expect(held.has(original)).toBe(true)
+    expect(db.exiles.pendingRoles(target)).toEqual([])
+    expect(await exile.history(actor, target)).toEqual([ended.row])
+})
+
+test("warning expiry leaves permanent warnings in force and retries failed final role removal", async () => {
+    const { warns, state, held } = setup()
+    const timed = await warns.add(actor, target, "temporary", 60_000)
+    const live = await warns.add(actor, target, "permanent", null)
+    expect(timed.row.expires_at).toBe(timed.row.created_at + 60_000)
+    await warns.checkRoles(timed.row.created_at + 60_000)
+    expect(db.warnings.list(target)).toEqual([live.row, expect.objectContaining({ id: timed.row.id, end_reason: "expired" })])
+    expect(held.has(warning)).toBe(true)
+    state.fail = `remove:${warning}`
+    expect((await warns.remove(actor, target, live.row.id)).pending).toBe(true)
+    expect(db.warnings.hasActive(target)).toBe(false)
+    expect(held.has(warning)).toBe(true)
     state.fail = ""
     await warns.checkRoles()
-    expect(db.warnings.list("target")).toEqual([live])
-    expect(cache.size).toBe(1)
+    expect(held.has(warning)).toBe(false)
 })
 
-test("rejoin applies one distinct role per live warning and skips held roles", async () => {
-    const { warns, member, calls, cache, config } = await setup()
-    config.moderation.warn.canExpire = true
-    db.warnings.add(member.id, "mod", 3, 1, 2)
-    db.warnings.add(member.id, "mod", 3)
-    db.warnings.add(member.id, "mod", 3)
-    await warns.memberJoined(member)
-    await warns.memberJoined(member)
-    expect(calls).toEqual(["add", "add"])
-    expect([...cache.keys()]).toEqual(["w1", "w2"])
-})
-
-test("exile retries failed assignment, snapshots once and ends only on successful removal", async () => {
-    const { command, state, calls, cache } = await setup()
-    cache.set("old", { id: "old", editable: true })
-    state.fail = "set"
-    await command("Exile add")
-    expect(db.exiles.getActive("target")).toBeNull()
-    state.fail = "remove"
-    await command("Exile add")
-    await command("Exile add")
-    const active = db.exiles.getActive("target")!
-    expect(JSON.parse(active.previous_roles)).toEqual(["old"])
-    expect(calls.filter(call => call === "set")).toHaveLength(2)
-    expect((await command("Exile info"))[0]).toContain(String(Math.floor(active.created_at / 1000)))
-    await command("Exile remove")
-    expect(db.exiles.getActive("target")).toEqual(active)
-    state.fail = ""
-    await command("Exile remove")
-    expect(db.exiles.getActive("target")).toBeNull()
-    expect(cache.size).toBe(0)
-})
-
-test("expiry uses milliseconds and a disabled ban never clears capacity", async () => {
-    const { command, config, calls } = await setup()
-    config.moderation.warn.canExpire = true
-    config.moderation.warn.expiresAfter = 2
-    config.moderation.warn.ban.enabled = false
-    for (let i = 0; i < 4; i++) await command("Add Warn")
-    const rows = db.warnings.list("target")
-    expect(rows).toHaveLength(3)
-    expect(rows[0]!.expires_at).toBe(rows[0]!.created_at + 172_800_000)
-    expect(calls).not.toContain("ban")
-})
-
-test("non-stripping exile leaves unrelated roles untouched", async () => {
-    const { command, config, cache } = await setup()
-    config.moderation.exile.stripRoles = false
-    cache.set("old", { id: "old" })
-    await command("Exile add")
-    expect([...cache.keys()]).toEqual(["old", "e1", "e2"])
-    await command("Exile remove")
-    expect([...cache.keys()]).toEqual(["old"])
-})
-
-test("expiry is opt-in and the scheduled task runs the sweep", async () => {
-    const { warns, config } = await setup()
-    expect(warns.tasks).toEqual([])
-    config.moderation.warn.canExpire = true
-    config.checkInterval = 0.1234567
-    const [task] = warns.tasks
-    expect(task).toMatchObject({ name: "warnings.expiration", intervalMs: 444444, runOnStart: true })
-    db.warnings.add("target", "mod", 3, 1, 2)
-    await task.run()
-    expect(db.warnings.list("target")).toEqual([])
-})
-
-test("info uses stored exile data even when the target is absent", async () => {
-    const { command, calls, state } = await setup()
-    db.exiles.add("target", "actor", [], 123000)
-    state.fail = "fetch:target"
-    expect(await command("Exile info")).toEqual(["Exiled since <t:123:F>"])
-    expect(calls).toEqual(["fetch:actor"])
-})
-
-test("unmanageable members and uneditable roles prevent moderation writes", async () => {
-    const { command, state, calls, cache } = await setup()
-    for (const key of ["manageable", "editable"] as const) {
-        state[key] = false
-        await command("Add Warn")
-        await command("Exile add")
-        state[key] = true
+test("absent members' cases expire and rejoin restores only the exile snapshot without persistent roles", async () => {
+    const { warns, exile, state, member, held } = setup()
+    await warns.add(actor, target, "temporary", 60_000)
+    await exile.add(actor, target, "temporary", 60_000)
+    state.absent = true
+    held.clear()
+    const future = Date.now() + 120_000
+    await warns.checkRoles(future)
+    await exile.checkRoles(future)
+    for (const repository of [db.warnings, db.exiles]) {
+        expect(repository.list(target)).toMatchObject([{ end_reason: "expired", ended_by: null }])
     }
-    cache.set("locked", { id: "locked", editable: false })
-    await command("Exile add")
-    expect(calls.filter(call => !call.startsWith("fetch:"))).toEqual([])
-    expect(db.warnings.list("target")).toEqual([])
-    expect(db.exiles.getActive("target")).toBeNull()
+    expect(db.exiles.pendingRoles(target)).toEqual([original])
+    state.absent = false
+    await warns.memberJoined(member)
+    await exile.memberJoined(member)
+    expect([...held.keys()]).toEqual([original])
+    expect(db.exiles.pendingRoles(target)).toEqual([])
 })
 
-test("locked roles preserve warnings and active exiles until removal can succeed", async () => {
-    const { command, state, calls, warns, cache } = await setup()
-    await command("Exile add")
-    const active = db.exiles.getActive("target")!
-    const due = db.warnings.add("target", "mod", 3, 1, 2)!
-    cache.set("w1", { id: "w1" })
-    state.editable = false
-    await command("Exile remove")
-    await command("Remove Warn")
-    await warns.checkRoles()
-    expect(calls).not.toContain("remove")
-    expect(db.exiles.getActive("target")).toEqual(active)
-    expect(db.warnings.list("target")).toEqual([due])
-    state.editable = true
-    await warns.checkRoles()
-    await command("Exile remove")
-    expect(db.warnings.list("target")).toEqual([])
-    expect(db.exiles.getActive("target")).toBeNull()
+test("persistent roles handles only unrelated grants while Warn and Exile manage rejoin", async () => {
+    const { bot, config, member, warns, exile, held, state, grant } = setup()
+    config.persistentRoles.enabled = true
+    bot.addModule(Exile)
+    bot.addModule(Warns)
+    const persistent = new PersistentRoles(bot)
+    await warns.add(actor, target, "permanent marker", null)
+    await exile.add(actor, target, "limited access", 60_000)
+    grant(later)
+    await persistent.memberLeft(member)
+    expect(db.persistentRoles.list(target)).toEqual([unrelated])
+    held.clear()
+    await exile.memberJoined(member)
+    await warns.memberJoined(member)
+    await persistent.memberJoined(member)
+    expect([...held.keys()].sort()).toEqual([unrelated, warning, exiled].sort())
+    await persistent.memberLeft(member)
+    state.absent = true
+    held.clear()
+    await exile.checkRoles(Date.now() + 120_000)
+    expect(bot.ownsRole(target, original)).toBe(true)
+    state.absent = false
+    await exile.memberJoined(member)
+    await warns.memberJoined(member)
+    await persistent.memberJoined(member)
+    expect([...held.keys()].sort()).toEqual([unrelated, warning, original].sort())
+    expect(bot.ownsRole(target, original)).toBe(false)
+})
+
+test("partial restoration retries only outstanding roles; enforcement does not create new claims", async () => {
+    const { exile, held, state, calls, grant } = setup()
+    grant(later)
+    const { row } = await exile.add(actor, target, "two roles", null)
+    state.fail = `add:${original}`
+    expect((await exile.remove(actor, target, row.id)).pending).toBe(true)
+    expect(db.exiles.pendingRoles(target)).toEqual([original])
+    expect(held.has(later)).toBe(true)
+    held.delete(later)
+    state.fail = ""
+    await exile.tasks.find(t => t.name === "exile.retry")!.run()
+    expect(calls.filter(c => c === `add:${later}`)).toHaveLength(1)
+    expect(held.has(later)).toBe(false)
+    expect(db.exiles.isPending(target)).toBe(false)
+})
+
+test("expiry does not regrant a temporary role whose original deadline passed", async () => {
+    const { exile, held } = setup()
+    db.joinRoles.schedule(target, original, 10, 20)
+    db.exiles.add(target, actor, "old", 30, [original], 1)
+    held.delete(original)
+    await exile.tasks.find(t => t.name === "exile.expire")!.run()
+    expect(held.has(original)).toBe(false)
+    expect(db.exiles.pendingRoles(target)).toEqual([])
+})
+
+test("a suspended role with a pending restoration keeps its deadline through a failed retry", async () => {
+    const { exile, state, held } = setup()
+    const { row } = await exile.add(actor, target, "temporary", null)
+    state.fail = `add:${original}`
+    await exile.remove(actor, target, row.id)
+    expect(exile.restrictsRole(target, original)).toBe(true)
+    expect(exile.restrictsRole(target, later)).toBe(false)
+    db.joinRoles.schedule(target, original, 1, 2)
+    state.fail = ""
+    await exile.checkRoles()
+    expect(exile.restrictsRole(target, original)).toBe(false)
+    expect(held.has(original)).toBe(false)
+})
+
+test("real registry routes slash add to a modal and saves the submitted case once", async () => {
+    const { warns, exile, moderator, held, config } = setup()
+    const registry = new CommandRegistry()
+    for (const command of [...warns.commands, ...exile.commands]) registry.add(command)
+    const common = { user: { id: actor }, guildId: config.bot.guildId }
+    let customId = ""
+    await registry.handle({ ...common,
+        isCommand: () => true, commandType: ApplicationCommandType.ChatInput, commandName: "warn",
+        options: { getSubcommand: () => "add", getUser: () => ({ id: target }) },
+        guild: { members: { cache: new Map([[actor, moderator]]) } },
+        showModal: async (modal: { custom_id: string }) => { customId = modal.custom_id },
+    } as unknown as Interaction)
+    expect(customId).toStartWith("moderation:warn:")
+    const submit = { ...common, customId, isButton: () => false, isStringSelectMenu: () => false,
+        isModalSubmit: () => true, fields: { getTextInputValue: (key: string) => key === "duration" ? "15m" : "spam" },
+        deferReply: async () => {}, editReply: async () => {}, reply: async () => {},
+    } as unknown as Interaction
+    await exile.handleInteraction(submit)
+    await warns.handleInteraction(submit)
+    await warns.handleInteraction(submit)
+    const rows = db.warnings.list(target)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ reason: "spam", moderator_id: actor, expires_at: rows[0]!.created_at + 900000 })
+    expect(held.has(warning)).toBe(true)
+    expect(held.has(original)).toBe(true)
+    expect(db.exiles.list(target)).toEqual([])
 })

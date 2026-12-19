@@ -29,7 +29,31 @@ function invalidCommands(registry: CommandRegistry) {
 	registry.add({ data: { type: Type.ChatInput, name: "inspect" }, execute })
 	// @ts-expect-error A message handler cannot handle user commands.
 	registry.add({ data: user, execute: async (i: MessageContextMenuCommandInteraction) => i.targetId })
+	// @ts-expect-error Only slash commands can own the initial response.
+	registry.add({ data: user, interactive: true, execute: async () => {} })
+	// @ts-expect-error Interactive commands do not return response strings.
+	registry.add({ data: slash, interactive: true, execute })
+	// @ts-expect-error Basic slash commands still require a response string.
+	registry.add({ data: slash, execute: async () => {} })
 }
+
+test("interactive slash handlers own the response even on failure", async () => {
+	const registry = new CommandRegistry()
+	const { input, interaction } = request(Type.ChatInput)
+	let calls = 0
+	registry.add({ data: slash, interactive: true, execute: async i => {
+		expectTypeOf(i).toEqualTypeOf<ChatInputCommandInteraction>()
+		if (++calls === 2) throw new Error("failed modal")
+		await i.reply("ready")
+	} })
+	expect(() => registry.add({ data: slash, execute })).toThrow(/duplicate/i)
+	await registry.handle(interaction)
+	await registry.handle(interaction)
+	expect(calls).toBe(2)
+	expect(input.reply).toHaveBeenCalledTimes(1)
+	expect(input.deferReply).not.toHaveBeenCalled()
+	expect(input.editReply).not.toHaveBeenCalled()
+})
 
 test("routes by type and name with contextually typed handlers", async () => {
 	const registry = new CommandRegistry()

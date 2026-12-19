@@ -24,11 +24,11 @@ process.once("SIGINT", shutdown)
 process.once("SIGTERM", shutdown)
 
 try {
+	if (config.moderation.exile.enabled) bot.addModule(Exile)
 	if (config.joinRoles.enabled) bot.addModule(JoinRoles)
 	if (config.moderation.warn.enabled) bot.addModule(Warns)
 	if (config.switchingRoles.enabled) bot.addModule(SwitchingRoles)
 	if (config.persistentRoles.enabled) bot.addModule(PersistentRoles)
-	if (config.moderation.exile.enabled) bot.addModule(Exile)
 	await bot.init()
 } catch (error) {
 	console.error("Custos startup failed:", error)

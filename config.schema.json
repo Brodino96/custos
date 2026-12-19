@@ -17,9 +17,9 @@
             "additionalProperties": false,
             "required": ["guildId"],
             "properties": {
-                "token": { "type": "string", "pattern": "\\S", "description": "Omit when supplying DISCORD_TOKEN." },
+                "token": { "type": "string", "pattern": "\\S", "deprecated": true, "description": "Legacy fallback only. Set DISCORD_TOKEN in the environment instead." },
                 "guildId": { "$ref": "#/definitions/snowflake" },
-                "clientId": { "$ref": "#/definitions/snowflake" }
+                "clientId": { "allOf": [{ "$ref": "#/definitions/snowflake" }], "deprecated": true, "description": "No longer needed for guild command registration." }
             }
         },
         "joinRoles": {
@@ -70,41 +70,39 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "announcementChannelId": {
+                    "description": "Guild text or announcement channel for opt-in warnings and exiles. Leave null to disable.",
+                    "default": null,
+                    "anyOf": [{ "$ref": "#/definitions/snowflake" }, { "type": "null" }]
+                },
                 "moderatorRoles": {
                     "description": "Required for exile. Administrators can warn without moderator roles.",
                     "allOf": [{ "$ref": "#/definitions/roles" }]
                 },
                 "warn": {
                     "type": "object",
+                    "description": "One Warned role for members with active warnings.",
                     "additionalProperties": false,
-                    "allOf": [{ "$ref": "#/definitions/requireRolesWhenEnabled" }],
+                    "if": { "$ref": "#/definitions/isEnabled" },
+                    "then": { "required": ["roleId"] },
                     "properties": {
                         "enabled": { "$ref": "#/definitions/enabled" },
-                        "roles": { "$ref": "#/definitions/roles" },
-                        "canExpire": { "type": "boolean", "default": true },
-                        "expiresAfter": {
-                            "description": "Warning lifetime. Numbers are days.",
-                            "default": "364d",
-                            "allOf": [{ "$ref": "#/definitions/duration" }]
-                        },
-                        "ban": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "enabled": { "$ref": "#/definitions/enabled" },
-                                "banMessage": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S" }
-                            }
-                        }
+                        "roleId": { "$ref": "#/definitions/snowflake" }
                     }
                 },
                 "exile": {
                     "type": "object",
+                    "description": "Assign the Exiled marker during active exiles and suspend restricted roles. Restrictions may include join and switching roles, but not moderator roles, Warned, Exiled or @everyone.",
                     "additionalProperties": false,
-                    "allOf": [{ "$ref": "#/definitions/requireRolesWhenEnabled" }],
+                    "if": { "$ref": "#/definitions/isEnabled" },
+                    "then": {
+                        "required": ["restrictedRoles"],
+                        "properties": { "restrictedRoles": { "minItems": 1 } }
+                    },
                     "properties": {
                         "enabled": { "$ref": "#/definitions/enabled" },
-                        "roles": { "$ref": "#/definitions/roles" },
-                        "stripRoles": { "type": "boolean", "default": false }
+                        "roleId": { "description": "Dedicated Exiled marker role ID. Omit for restriction-only behavior.", "allOf": [{ "$ref": "#/definitions/snowflake" }] },
+                        "restrictedRoles": { "$ref": "#/definitions/roles" }
                     }
                 }
             },

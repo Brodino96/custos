@@ -9,6 +9,12 @@ export default class SwitchingRoles extends TimedRoles {
     protected readonly timers = this.bot.db.switchingRoles
     private readonly roles = new Map(Object.entries(this.config.switchingRoles.roles))
 
+    protected get sources() { return this.roles.keys() }
+
+    ownsRole(userId: string, roleId: string): boolean {
+        return this.timers.get(userId, roleId) !== null
+    }
+
     readonly commands: Command[] = this.config.switchingRoles.temp.first ? [{
         data: {
             type: ApplicationCommandType.ChatInput,
@@ -21,11 +27,13 @@ export default class SwitchingRoles extends TimedRoles {
             if (!first || !second || first === second || !this.roles.get(first)?.includes(second)) {
                 return "This role switch is not configured."
             }
-            const timer = this.timers.get(interaction.user.id, first)
-            if (!timer) return "No active timer was found for this role."
-            const now = Date.now()
-            if (timer.dueAt > now) return "Your role is not ready to switch yet."
-            return await this.processTimer(timer, now) ? "Role updated!" : "No eligible role was updated."
+            return this.bot.withMember(interaction.user.id, async () => {
+                const timer = this.timers.get(interaction.user.id, first)
+                if (!timer) return "No active timer was found for this role."
+                const now = Date.now()
+                if (timer.dueAt > now) return "Your role is not ready to switch yet."
+                return await this.processTimer(timer, now) ? "Role updated!" : "No eligible role was updated."
+            })
         }
     }] : []
 
@@ -33,7 +41,7 @@ export default class SwitchingRoles extends TimedRoles {
         const now = Date.now()
         const due = now + Math.round(this.config.switchingRoles.duration * 86_400_000)
         for (const id of this.roles.keys()) {
-            if (!before.roles.cache.has(id) && after.roles.cache.has(id)) {
+            if (!before.roles.cache.has(id) && after.roles.cache.has(id) && !this.bot.restrictsRole(after.id, id)) {
                 this.timers.schedule(after.id, id, now, due)
             }
         }
@@ -43,6 +51,8 @@ export default class SwitchingRoles extends TimedRoles {
         const targets = new Set(this.roles.get(timer.roleId))
         targets.delete(timer.roleId)
         if (!targets.size) throw new Error(`No replacements configured for ${timer.roleId}`)
+        // Keep the original timer, not a partial switch or a new claim on a target.
+        for (const id of targets) if (this.bot.restrictsRole(member.id, id)) return false
 
         // Keep the source until every grant succeeds. Single-ID PUTs are safe to retry.
         for (const id of targets) {

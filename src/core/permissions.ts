@@ -23,8 +23,4 @@ export class Permissions {
         return actor.id !== target.id && this.canManageRoles(target) &&
             (actor.id === target.guild.ownerId || actor.roles.highest.comparePositionTo(target.roles.highest) > 0)
     }
-
-    canBan(target: GuildMember): boolean {
-        return target.bannable && !!target.guild.members.me?.permissions.has("BanMembers")
-    }
 }

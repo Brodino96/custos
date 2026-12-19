@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { openDatabase } from "../src/database/database"
 import { migrate } from "../src/database/migrations"
+import initial from "../src/database/migrations/001_initial"
+import { ExilesRepository } from "../src/database/repositories/exiles"
+import { WarningsRepository } from "../src/database/repositories/warnings"
 import { PersistentRolesRepository } from "../src/database/repositories/persistentRoles"
 
 test("failed schema creation rolls back DDL and version, future versions fail closed", () => {
@@ -16,6 +18,56 @@ test("failed schema creation rolls back DDL and version, future versions fail cl
     expect(db.query("SELECT name FROM sqlite_master WHERE type='table'").all()).toEqual([{ name: "switching_roles" }])
     db.run("PRAGMA user_version = 9999")
     expect(() => migrate(db, "guild")).toThrow("Unsupported")
+})
+
+test("v1 upgrade rolls back on guild mismatch and preserves deadlines without grants", () => {
+    using db = new Database(":memory:", { strict: true })
+    db.run(initial)
+    db.run(`
+        PRAGMA user_version = 1;
+        INSERT INTO metadata VALUES ('guild_id', 'guild');
+        INSERT INTO warnings VALUES (42, 'u', 'mod', NULL, 1, 2);
+        INSERT INTO exiles VALUES (42, 'u', 'mod', NULL, 1, 2, NULL, NULL, '["admin"]');
+        INSERT INTO exiles VALUES (43, 'u', 'mod', 'old', 0, NULL, 1, 'other', '["owner"]');
+        INSERT INTO exiles VALUES (44, 'permanent', 'mod', NULL, 1, NULL, NULL, NULL, '["admin"]');
+        INSERT INTO persistent_roles VALUES ('u', 'kept');
+    `)
+    const schema = db.query("SELECT name, sql FROM sqlite_master ORDER BY name").all()
+    expect(() => migrate(db, "wrong")).toThrow("guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 1 })
+    expect(db.query("SELECT name, sql FROM sqlite_master ORDER BY name").all()).toEqual(schema)
+    migrate(db, "guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+    expect(new PersistentRolesRepository(db).list("u")).toEqual(["kept"])
+    const exiles = new ExilesRepository(db)
+    expect(exiles.list("u")[1]).toMatchObject({ id: 43, ended_at: 1, ended_by: "other", end_reason: "removed" })
+    for (const repo of [new WarningsRepository(db), exiles]) {
+        repo.expire(1)
+        expect(repo.pendingUsers()).toEqual([])
+        expect(repo.dueUsers(1)).toEqual([])
+        expect(repo.dueUsers(2)).toEqual(["u"])
+        expect(repo.list("u")[0]).toEqual({
+            id: 42, user_id: "u", moderator_id: "mod", reason: null, created_at: 1,
+            expires_at: 2, ended_at: null, ended_by: null, end_reason: null,
+        })
+        expect(repo.end("u", 42, "actor", 2)).toBeNull()
+        repo.expire(100)
+        expect(repo.list("u")[0]).toMatchObject({ id: 42, ended_at: 2, ended_by: null, end_reason: "expired" })
+        expect(repo.pendingUsers()).toEqual(["u"])
+        expect(repo.add("u", "mod", "new", 103, [], 102)!.id).toBeGreaterThan(42)
+        migrate(db, "guild")
+        repo.expire(103)
+        expect(repo.list("u")[0]?.end_reason).toBe("expired")
+    }
+    expect(exiles.getActive("permanent")?.id).toBe(44)
+    expect(exiles.isPending("permanent")).toBe(false)
+    expect(exiles.end("permanent", 44, "actor", 104)?.end_reason).toBe("removed")
+    expect(exiles.roles(44)).toEqual([])
+    expect(exiles.pendingRoles("permanent")).toEqual([])
+    expect(exiles.roles(42)).toEqual([])
+    expect(exiles.roles(43)).toEqual([])
+    expect(exiles.pendingRoles("u")).toEqual([])
+    expect(db.query("SELECT previous_roles FROM exiles WHERE id = 42").get()).toEqual({ previous_roles: '["admin"]' })
 })
 
 test("missing owner is not silently replaced", () => {
@@ -55,12 +107,17 @@ test("disk startup, WAL snapshot recovery, guild isolation and restart", () => {
     try {
         const first = openDatabase(id, path)
         try {
-            first.warnings.add(id, "mod", 1)
+            const warning = first.warnings.add(id, "mod", "reason", null)!
+            const exile = first.exiles.add(id, "mod", "reason", null, ["a", "b"])!
+            first.exiles.synced(id)
+            first.exiles.end(id, exile.id, "actor")
             using connection = new Database(path)
             expect(connection.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" })
-            expect(connection.query("PRAGMA user_version").get()).toEqual({ user_version: 1 })
+            expect(connection.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
             connection.query("VACUUM INTO ?").run(backup)
-            first.warnings.clear(id)
+            first.warnings.end(id, warning.id, "actor")
+            first.warnings.synced(id)
+            first.exiles.restored(id, "a")
         } finally {
             first.close()
         }
@@ -68,7 +125,14 @@ test("disk startup, WAL snapshot recovery, guild isolation and restart", () => {
         for (const file of [path, backup]) {
             const reopened = openDatabase(id, file)
             try {
-                expect(reopened.warnings.list(id).map(row => row.user_id)).toEqual(file === path ? [] : [id])
+                expect(reopened.warnings.list(id)[0]?.user_id).toBe(id)
+                expect(reopened.warnings.hasActive(id)).toBe(file === backup)
+                expect(reopened.warnings.pendingUsers()).toEqual(file === path ? [] : [id])
+                expect(reopened.warnings.isPending(id)).toBe(file === backup)
+                expect(reopened.exiles.isPending(id)).toBe(true)
+                expect(reopened.exiles.pendingUsers()).toEqual([id])
+                expect(reopened.exiles.pendingRoles(id)).toEqual(file === path ? ["b"] : ["a", "b"])
+                expect(reopened.exiles.roles(reopened.exiles.list(id)[0]!.id)).toEqual(["a", "b"])
             } finally {
                 reopened.close()
             }
@@ -78,7 +142,7 @@ test("disk startup, WAL snapshot recovery, guild isolation and restart", () => {
     }
 })
 
-test("two connections cannot exceed the warning limit or duplicate active exiles", () => {
+test("two connections share unlimited warnings but cannot duplicate active exiles", () => {
     const root = mkdtempSync(join(tmpdir(), "custos-writers-"))
     const path = join(root, "custos.sqlite")
     try {
@@ -86,10 +150,14 @@ test("two connections cannot exceed the warning limit or duplicate active exiles
         try {
             const second = openDatabase("guild", path)
             try {
-                expect(first.warnings.add("member", "actor", 1)).not.toBeNull()
-                expect(second.warnings.add("member", "other", 1)).toBeNull()
-                expect(second.exiles.add("member", "other", [])).not.toBeNull()
-                expect(first.exiles.add("member", "actor", [])).toBeNull()
+                expect(first.warnings.add("member", "actor", "one", null)).not.toBeNull()
+                expect(second.warnings.add("member", "other", "two", null)).not.toBeNull()
+                expect(first.warnings.list("member")).toHaveLength(2)
+                const exile = second.exiles.add("member", "other", "one", null, ["held"])!
+                second.exiles.synced("member")
+                expect(first.exiles.add("member", "actor", "two", null, ["other"])).toBeNull()
+                expect(first.exiles.pendingUsers()).toEqual([])
+                expect(first.exiles.roles(exile.id)).toEqual(["held"])
             } finally {
                 second.close()
             }
@@ -115,14 +183,23 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             const path = join(cwd, "data", "custos.sqlite")
             const settings = JSON.parse(readFileSync(config, "utf8"))
             expect(settings.$schema).toBe("../config.schema.json")
-            expect(settings.bot.token).not.toBe("private-placeholder")
+            expect(Object.keys(settings.bot)).toEqual(["guildId"])
+            expect(JSON.stringify(settings)).not.toContain("private-placeholder")
+            expect(Object.keys(settings.moderation.warn).sort()).toEqual(["enabled", "roleId"])
+            expect(Object.keys(settings.moderation.exile).sort()).toEqual(["enabled", "restrictedRoles", "roleId"])
             expect(run().exitCode).toBe(1)
             writeFileSync(config, '{"bot":{"token":"private-placeholder",}}')
             const malformed = run().stderr.toString()
             expect(malformed).toContain("invalid JSON")
             expect(malformed).not.toContain("private-placeholder")
             expect(existsSync(path)).toBe(false)
-            openDatabase("other", path).close()
+            // Both a previous deployment and current source must reject the same v1 owner.
+            mkdirSync(join(cwd, "data"), { recursive: true })
+            {
+                using owner = new Database(path, { create: true })
+                owner.run(initial)
+                owner.run("INSERT INTO metadata VALUES ('guild_id', 'other'); PRAGMA user_version = 1;")
+            }
             settings.bot.guildId = "123456789012345678"
             settings.bot.token = "not-a-real-token"
             writeFileSync(config, JSON.stringify(settings))

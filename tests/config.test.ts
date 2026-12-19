@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import example from "../config.example.json"
+import schema from "../config.schema.json"
 import { parseConfig } from "../src/utils/parseConfig"
 import SwitchingRoles from "../src/modules/switchingRoles"
 import type { Bot } from "../src/core/bot"
@@ -9,14 +10,18 @@ const bot = { guildId, token: "json-token" }
 const a = "123456789012345678"
 const b = "18446744073709551615"
 const enabled = { enabled: true, roles: [a] }
+const warn = { enabled: true, roleId: a }
+const exile = { enabled: true, restrictedRoles: [b] }
 
 test("minimal config defaults are independent and disabled", () => {
     const options = parseConfig({ bot: { guildId } }, "env-token")
     expect(options.bot.token).toBe("env-token")
     expect(options.checkInterval).toBe(2)
     expect(options.joinRoles).toEqual({ enabled: false, roles: [], expires: true, duration: 30 })
-    expect(options.moderation.warn).toMatchObject({ enabled: false, canExpire: true, expiresAfter: 364 })
-    expect(options.moderation.exile.stripRoles).toBe(false)
+    expect(options.moderation).toEqual({
+        announcementChannelId: null, moderatorRoles: [], warn: { enabled: false, roleId: "" }, exile: { enabled: false, restrictedRoles: [] },
+    })
+    expect(parseConfig({ bot, moderation: example.moderation }).moderation).toEqual(options.moderation)
     expect(options.persistentRoles.enabled).toBe(false)
     expect(options.switchingRoles.roles).toEqual({})
     expect(parseConfig({ bot }, "  ").bot.token).toBe(bot.token)
@@ -24,7 +29,18 @@ test("minimal config defaults are independent and disabled", () => {
     expect(bot.token).toBe("json-token")
     expect(() => parseConfig({ bot: { guildId } })).toThrow("DISCORD_TOKEN")
     expect(() => parseConfig(example, "env-token")).toThrow("bot.guildId")
-    expect(() => parseConfig({ bot: { guildId, token: example.bot.token } })).toThrow("bot.token")
+    expect(() => parseConfig({ bot: { guildId, token: "PUT-YOUR-DISCORD-BOT-TOKEN-HERE" } })).toThrow("DISCORD_TOKEN")
+    expect(Object.keys(example.bot)).toEqual(["guildId"])
+    expect(parseConfig({ bot: { ...bot, clientId: a } }).bot.token).toBe(bot.token)
+})
+
+test("announcements require an explicit Discord channel ID or null", () => {
+    for (const announcementChannelId of [null, a]) {
+        expect(parseConfig({ bot, moderation: { announcementChannelId } }).moderation.announcementChannelId).toBe(announcementChannelId)
+    }
+    for (const announcementChannelId of ["", "#general", 123, false, "18446744073709551616"]) {
+        expect(() => parseConfig({ bot, moderation: { announcementChannelId } })).toThrow("moderation.announcementChannelId")
+    }
 })
 
 test("legacy numeric settings still work and optional disabled sections need no IDs", () => {
@@ -32,26 +48,72 @@ test("legacy numeric settings still work and optional disabled sections need no 
     Object.assign(config.bot, bot)
     config.joinRoles.enabled = config.switchingRoles.enabled = true
     config.moderation.warn.enabled = config.moderation.exile.enabled = true
-    config.moderation.exile.stripRoles = true
     config.checkInterval = 0.25
     config.joinRoles.duration = 1.5
     const parsed = parseConfig(config)
     expect(parsed.checkInterval).toBe(0.25)
     expect(parsed.joinRoles.duration).toBe(1.5)
-    expect(parsed.moderation.exile.stripRoles).toBe(true)
+    expect(parsed.moderation).toEqual(config.moderation)
     expect(parsed.switchingRoles.roles).toEqual(config.switchingRoles.roles)
-    expect(parseConfig({ bot, moderation: { exile: { enabled: false } } }).moderation.exile.roles).toEqual([])
-    expect(parseConfig({ bot, moderation: { warn: enabled } }).moderation.moderatorRoles).toEqual([])
+    expect(parseConfig({ bot, moderation: { warn } }).moderation.moderatorRoles).toEqual([])
+    expect(parseConfig({ bot, moderation: { warn, moderatorRoles: [] } }).moderation.warn).toEqual(warn)
+    expect(parseConfig({ bot, moderation: { warn, moderatorRoles: [b] } }).moderation.moderatorRoles).toEqual([b])
+})
+
+test("schema and example expose only the new moderation settings", () => {
+    const moderation = schema.properties.moderation
+    const { warn, exile } = moderation.properties
+    for (const [section, sample, field, keys] of [
+        [warn, example.moderation.warn, "roleId", ["enabled", "roleId"]],
+        [exile, example.moderation.exile, "restrictedRoles", ["enabled", "restrictedRoles", "roleId"]],
+    ] as const) {
+        expect(Object.keys(section.properties).sort()).toEqual([...keys])
+        expect(Object.keys(sample).sort()).toEqual([...keys])
+        expect(section.additionalProperties).toBe(false)
+        expect(section.if.$ref).toBe("#/definitions/isEnabled")
+        expect(section.then.required).toEqual([field])
+    }
+    expect(warn.properties.roleId.$ref).toBe("#/definitions/snowflake")
+    expect(exile.properties.restrictedRoles.$ref).toBe("#/definitions/roles")
+    expect(exile.then.properties.restrictedRoles.minItems).toBe(1)
+    expect(moderation.then.required).toEqual(["moderatorRoles"])
+    expect(moderation.then.properties.moderatorRoles.minItems).toBe(1)
+})
+
+test("obsolete settings require explicit migration even when disabled", () => {
+    for (const enabled of [false, true]) {
+        for (const key of ["roles", "canExpire", "expiresAfter", "ban", "autoEscalation"]) {
+            const moderation = { warn: { ...warn, enabled, [key]: false } }
+            expect(() => parseConfig({ bot, moderation })).toThrow(new RegExp(`warn\\.${key}: obsolete.*(roleId|remove)`))
+        }
+        for (const key of ["roles", "stripRoles"]) {
+            const moderation = { moderatorRoles: [a], exile: { enabled, [key]: [b] } }
+            expect(() => parseConfig({ bot, moderation })).toThrow(/obsolete.*restrictedRoles.*remove.*not.*grant/)
+        }
+    }
+})
+
+test("enabled moderation validates single Warned ID and nonempty unique restrictions", () => {
+    for (const roleId of [undefined, [a], guildId, "", "18446744073709551616"]) {
+        expect(() => parseConfig({ bot, moderation: { warn: { ...warn, roleId } } })).toThrow("moderation.warn.roleId")
+    }
+    for (const restrictedRoles of [undefined, [], b, [a, a], [guildId], ["bad"]]) {
+        const moderation = { moderatorRoles: [b], exile: { ...exile, restrictedRoles } }
+        expect(() => parseConfig({ bot, moderation })).toThrow("moderation.exile.restrictedRoles")
+    }
+    expect(() => parseConfig({ bot, moderation: { moderatorRoles: [], exile } })).toThrow("moderation.moderatorRoles")
+    expect(parseConfig({ bot, moderation: { moderatorRoles: [a], exile } }).moderation.exile).toEqual(exile)
+    for (const roleId of [null, "", "bad", guildId, a, b]) {
+        expect(() => parseConfig({ bot, moderation: { moderatorRoles: [a], exile: { ...exile, roleId } } })).toThrow("moderation.exile.roleId")
+    }
 })
 
 test("human durations normalize without losing milliseconds and temp is optional", () => {
     const config = parseConfig({ bot, checkInterval: "15m", joinRoles: { ...enabled, duration: "12h" },
-        switchingRoles: { enabled: true, roles: { [a]: [b] }, duration: "2w" },
-        moderation: { warn: { enabled: true, roles: ["888888888888888888"], expiresAfter: "1.5d" } } })
+        switchingRoles: { enabled: true, roles: { [a]: [b] }, duration: "2w" } })
     expect(config.checkInterval).toBe(0.25)
     expect(config.joinRoles.duration).toBe(0.5)
     expect(config.switchingRoles.duration).toBe(14)
-    expect(config.moderation.warn.expiresAfter).toBe(1.5)
     const module = new SwitchingRoles({ config, db: {} } as Bot)
     expect(module.commands).toEqual([])
     expect(module.tasks[0]?.intervalMs).toBe(900_000)
@@ -74,7 +136,7 @@ test("Discord IDs must be lossless snowflake strings; everyone cannot be granted
     }
     expect(() => parseConfig({ bot, joinRoles: { ...enabled, roles: [guildId] } })).toThrow("@everyone")
     expect(() => parseConfig({ bot, joinRoles: { ...enabled, roles: [a, a] } })).toThrow("duplicate")
-    expect(() => parseConfig({ bot, joinRoles: enabled, moderation: { warn: enabled } })).toThrow("conflicts")
+    expect(() => parseConfig({ bot, joinRoles: enabled, moderation: { warn } })).toThrow("conflicts")
 })
 
 test("malformed features report the field instead of accepting typos or coerced values", () => {
@@ -85,8 +147,8 @@ test("malformed features report the field instead of accepting typos or coerced 
         [{ bot, switchingRoles: { enabled: true } }, "switchingRoles.roles"],
         [{ bot, switchingRoles: { enabled: true, roles: { [a]: [] } } }, "switchingRoles.roles"],
         [{ bot, switchingRoles: { enabled: true, roles: { [a]: [b] }, temp: { first: b, second: a } } }, "switchingRoles.temp"],
-        [{ bot, moderation: { exile: enabled } }, "moderation.moderatorRoles"],
-        [{ bot, moderation: { warn: { ...enabled, ban: { enabled: true, banMessage: " " } } } }, "banMessage"],
+        [{ bot, moderation: { exile } }, "moderation.moderatorRoles"],
+        [{ bot, moderation: { warn: { ...warn, roleID: a } } }, "moderation.warn.roleID"],
     ]
     for (const [value, field] of cases) expect(() => parseConfig(value)).toThrow(field)
 })

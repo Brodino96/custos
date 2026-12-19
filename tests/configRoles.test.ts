@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test"
 import type { Guild, Role } from "discord.js"
-import example from "../config.example.json"
+import { example } from "./fixtures"
 import { validateGuildRoles, validateRoleAssignments } from "../src/utils/roles"
 
 const source = "111111111111111111"
@@ -9,6 +9,7 @@ const join = "333333333333333333"
 const moderator = "444444444444444444"
 const warn = "555555555555555555"
 const exile = "666666666666666666"
+const marker = "999999999999999999"
 
 function fixture() {
     const config = structuredClone(example)
@@ -19,8 +20,9 @@ function fixture() {
     config.switchingRoles.roles = { [source]: [target] }
     config.switchingRoles.temp = { first: "", second: "" }
     config.moderation.moderatorRoles = [moderator]
-    config.moderation.warn.roles = [warn]
-    config.moderation.exile.roles = [exile]
+    config.moderation.warn.roleId = warn
+    config.moderation.exile.restrictedRoles = [exile]
+    config.moderation.exile.roleId = marker
     return config
 }
 
@@ -33,8 +35,9 @@ function guildFixture() {
 }
 
 const fields = new Map([
-    [moderator, "moderation.moderatorRoles[0]"], [warn, "moderation.warn.roles[0]"],
-    [exile, "moderation.exile.roles[0]"], [join, "joinRoles.roles[0]"],
+    [marker, "moderation.exile.roleId"],
+    [moderator, "moderation.moderatorRoles[0]"], [warn, "moderation.warn.roleId"],
+    [exile, "moderation.exile.restrictedRoles[0]"], [join, "joinRoles.roles[0]"],
     [source, `switchingRoles.roles[${source}]`], [target, `switchingRoles.roles[${source}][0]`],
 ])
 
@@ -62,25 +65,40 @@ for (const [id, field] of fields) {
     })
 }
 
-for (const kind of ["warn", "exile"] as const) {
-    for (const id of [join, source, target]) {
-        test(`${kind} conflicts with ${fields.get(id)}`, () => {
-            const config = fixture()
-            config.moderation[kind].roles = [id]
-            expect(() => validateRoleAssignments(config)).toThrow(`${fields.get(id)} conflicts with moderation.${kind}.roles`)
-        })
+test("Exiled cannot double as Warned, a restricted role or an automated grant", () => {
+    for (const id of [warn, exile, join, source, target]) {
+        const config = fixture()
+        config.moderation.exile.roleId = id
+        expect(() => validateRoleAssignments(config)).toThrow("moderation.exile.roleId")
     }
+})
+
+for (const id of [join, source, target]) {
+    test(`Warned conflicts with ${fields.get(id)}`, () => {
+        const config = fixture()
+        config.moderation.warn.roleId = id
+        expect(() => validateRoleAssignments(config)).toThrow(`${fields.get(id)} conflicts with moderation.warn.roleId`)
+    })
 }
+
+test("restrictions can overlap join and both ends of a switch but not @everyone", () => {
+    const config = fixture()
+    config.moderation.exile.restrictedRoles = [join, source, target]
+    expect(validateRoleAssignments(config)).toBeUndefined()
+    config.moderation.exile.restrictedRoles.push(config.bot.guildId)
+    expect(() => validateRoleAssignments(config)).toThrow("@everyone")
+})
 
 test("warning and exile roles must be distinct", () => {
     const config = fixture()
-    config.moderation.exile.roles = [warn]
-    expect(() => validateRoleAssignments(config)).toThrow(/exile\.roles.*warn\.roles/)
+    config.moderation.exile.restrictedRoles = [join, warn]
+    expect(() => validateRoleAssignments(config)).toThrow(/exile\.restrictedRoles\[1\].*warn\.roleId/)
 })
 
 test("join cannot grant a switch destination", () => {
     const config = fixture()
     config.joinRoles.roles = [target]
+    config.moderation.exile.restrictedRoles = [target]
     expect(() => validateRoleAssignments(config)).toThrow(/switchingRoles\.roles.*joinRoles\.roles/)
 })
 
@@ -94,6 +112,7 @@ test("join can start a branching switch chain with converging paths and a temp p
 test("rejects self switches and cycles beyond the first branch", () => {
     const config = fixture()
     config.switchingRoles.roles = { [source]: [source] }
+    config.moderation.exile.restrictedRoles = [source]
     expect(() => validateRoleAssignments(config)).toThrow(`cycle ${source} -> ${source}`)
     const middle = "888888888888888888"
     Object.assign(config.switchingRoles.roles, { [source]: [target, middle], [middle]: [source] })
@@ -113,7 +132,7 @@ test("disabled modules contribute neither conflicts nor guild references", async
     config.moderation.warn.enabled = config.moderation.exile.enabled = false
     config.moderation.moderatorRoles = []
     config.switchingRoles.roles = { [source]: [source] }
-    config.moderation.warn.roles = [join, exile]
+    config.moderation.warn.roleId = exile
     const { guild, fetch } = guildFixture()
     validateRoleAssignments(config)
     await validateGuildRoles(config, guild)

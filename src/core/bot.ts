@@ -15,6 +15,7 @@ export class Bot {
     private readonly commands = new CommandRegistry()
     private readonly scheduler = new Scheduler()
     private readonly pending = new Set<Promise<void>>()
+    private readonly memberQueues = new Map<string, Promise<void>>()
     private startup?: Promise<void>
     private stopping?: Promise<void>
     private server?: Guild
@@ -35,6 +36,28 @@ export class Bot {
     addModule(Module: new (bot: Bot, config: ConfigType) => BotModule) {
         if (this.startup || this.stopping) throw new Error("Register modules before starting Custos")
         this.modules.push(new Module(this, this.config))
+    }
+
+    ownsRole(userId: string, roleId: string): boolean {
+        return this.modules.some(module => module.ownsRole?.(userId, roleId))
+    }
+
+    restrictsRole(userId: string, roleId: string): boolean {
+        return this.modules.some(module => module.restrictsRole?.(userId, roleId))
+    }
+
+    // Non-reentrant: lock individual operations, never the dispatch calling them.
+    async withMember<T>(userId: string, work: () => Promise<T>): Promise<T> {
+        const previous = this.memberQueues.get(userId)
+        const gate = Promise.withResolvers<void>()
+        this.memberQueues.set(userId, gate.promise)
+        try {
+            if (previous) await previous
+            return await work()
+        } finally {
+            gate.resolve()
+            if (this.memberQueues.get(userId) === gate.promise) this.memberQueues.delete(userId)
+        }
     }
 
     init(): Promise<void> {
@@ -61,7 +84,10 @@ export class Bot {
         this.client.on(Events.GuildMemberAdd, this.joined)
         this.client.on(Events.GuildMemberRemove, this.left)
         this.client.on(Events.GuildMemberUpdate, this.updated)
+        this.client.on(Events.GuildMemberAvailable, this.available)
         this.client.on(Events.InteractionCreate, this.interaction)
+        this.client.on(Events.ShardResume, this.reconnect)
+        this.client.on(Events.ShardReady, this.reconnect)
         this.scheduler.start()
         Logger.success(`Bot ready! Logged in as ${this.client.user?.tag}`)
     }
@@ -69,11 +95,26 @@ export class Bot {
     private readonly joined = (member: GuildMember) =>
         this.track(member.guild.id, () => this.dispatch(module => module.memberJoined?.(member)))
     private readonly left = (member: GuildMember | PartialGuildMember) =>
-        this.track(member.guild.id, () => this.dispatch(module => module.memberLeft?.(member)))
+        this.track(member.guild.id, async () => {
+            await this.dispatch(module => { if (module.snapshotBeforeLeave) return module.memberLeft?.(member) })
+            await this.dispatch(module => { if (!module.snapshotBeforeLeave) return module.memberLeft?.(member) })
+        })
+    private readonly available = (member: GuildMember | PartialGuildMember) =>
+        this.track(member.guild.id, async () => {
+            const current = member.partial ? await member.fetch() : member
+            await this.dispatch(module => module.memberAvailable?.(current))
+        })
     private readonly updated = (before: GuildMember | PartialGuildMember, after: GuildMember) =>
         this.track(after.guild.id, () => this.dispatch(module => module.memberUpdated?.(before, after)))
     private readonly interaction = (interaction: Interaction) =>
-        this.track(interaction.guildId, () => this.commands.handle(interaction))
+        this.track(interaction.guildId, async () => {
+            if (interaction.isCommand()) return this.commands.handle(interaction)
+            if (interaction.isModalSubmit() || interaction.isButton() || interaction.isAnySelectMenu()) {
+                await this.dispatch(module => module.handleInteraction?.(interaction))
+            }
+        })
+    private readonly reconnect = () =>
+        this.track(this.config.bot.guildId, () => this.dispatch(module => module.reconnect?.()))
 
     private track(guildId: string | null, work: () => Promise<void>) {
         if (this.stopping || guildId !== this.config.bot.guildId) return
@@ -100,9 +141,13 @@ export class Bot {
         this.client.off(Events.GuildMemberAdd, this.joined)
         this.client.off(Events.GuildMemberRemove, this.left)
         this.client.off(Events.GuildMemberUpdate, this.updated)
+        this.client.off(Events.GuildMemberAvailable, this.available)
         this.client.off(Events.InteractionCreate, this.interaction)
+        this.client.off(Events.ShardResume, this.reconnect)
+        this.client.off(Events.ShardReady, this.reconnect)
         // Startup errors are reported by the caller. Dispose even partially initialized modules.
         await Promise.allSettled([this.startup, this.scheduler.stop(), ...this.pending])
+        await Promise.all(this.memberQueues.values())
         for (const module of this.initialized.reverse()) {
             try {
                 await module.shutdown?.()

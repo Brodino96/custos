@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { GuildMember } from "discord.js"
-import example from "../config.example.json"
+import { example } from "./fixtures"
 import { Permissions } from "../src/core/permissions"
 
 const config = structuredClone(example)
@@ -18,10 +18,10 @@ function member(id: string, rank: number, roles: string[] = [], admin = false) {
     } as unknown as GuildMember
 }
 
-function target(id = "target", grants = ["ManageRoles", "BanMembers"], manageable = true) {
+function target(id = "target", grants = ["ManageRoles"], manageable = true) {
     const me = { id: "bot", permissions: { has: (name: string) => grants.includes(name) } }
     return Object.assign(member(id, 2), {
-        guild: { ownerId: "owner", members: { me } }, manageable, bannable: true
+        guild: { ownerId: "owner", members: { me } }, manageable
     })
 }
 
@@ -44,10 +44,4 @@ test("self, owner and bot are protected; only the owner bypasses actor hierarchy
     expect(permissions.canModerate(owner, target())).toBe(true)
     expect(permissions.canModerate(owner, target("target", [], true))).toBe(false)
     expect(permissions.canModerate(owner, target("target", ["ManageRoles"], false))).toBe(false)
-})
-
-test("a ban requires both BanMembers and a bannable target", () => {
-    expect(permissions.canBan(target())).toBe(true)
-    expect(permissions.canBan(target("target", ["ManageRoles"]))).toBe(false)
-    expect(permissions.canBan(Object.assign(target(), { bannable: false }))).toBe(false)
 })

@@ -1,49 +1,46 @@
 import type { Database } from "bun:sqlite"
+import { caseColumns, CasesRepository, type CaseRow } from "./cases"
 
-export interface ExileRecord {
-    id: number
-    user_id: string
-    moderator_id: string
-    reason: string | null
-    created_at: number
-    expires_at: number | null
-    ended_at: number | null
-    ended_by: string | null
-    previous_roles: string
-}
-
-export class ExilesRepository {
-    private readonly insert
-    private readonly active
-    private readonly finish
-
+export class ExilesRepository extends CasesRepository {
     constructor(db: Database) {
-        this.insert = db.query<ExileRecord, [string, string, string, number, string | null, number | null]>(`
-            INSERT INTO exiles (user_id, moderator_id, previous_roles, created_at, reason, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) WHERE ended_at IS NULL DO NOTHING
-            RETURNING *
-        `)
-        this.active = db.query<ExileRecord, [string]>(`
-            SELECT * FROM exiles WHERE user_id = ? AND ended_at IS NULL
-        `)
-        this.finish = db.query<ExileRecord, [number, string, number]>(`
-            UPDATE exiles SET ended_at = ?, ended_by = ? WHERE id = ? AND ended_at IS NULL
-            RETURNING *
-        `)
+        super(db, "exiles")
     }
 
-    /** Returns null if the user already has an active exile. */
-    add(userId: string, moderatorId: string, previousRoles: readonly string[], createdAt = Date.now(),
-        reason: string | null = null, expiresAt: number | null = null): ExileRecord | null {
-        return this.insert.get(userId, moderatorId, JSON.stringify(previousRoles), createdAt, reason, expiresAt)
+    override add(userId: string, actorId: string, reason: string, expiresAt: number | null,
+        roles: readonly string[] = [], now = Date.now()): CaseRow | null {
+        return this.db.transaction(() => {
+            const row = super.add(userId, actorId, reason, expiresAt, roles, now)
+            if (!row) return null
+            const save = this.db.query<never, [number, string]>("INSERT INTO exile_roles(case_id, role_id) VALUES (?, ?)")
+            for (const role of new Set(roles)) save.run(row.id, role)
+            return row
+        }).immediate()
     }
 
-    getActive(userId: string): ExileRecord | null {
-        return this.active.get(userId)
+    getActive(userId: string): CaseRow | null {
+        return this.db.query<CaseRow, [string]>(`
+            SELECT ${caseColumns} FROM exiles WHERE user_id = ? AND ended_at IS NULL
+        `).get(userId)
     }
 
-    end(id: number, moderatorId: string, endedAt = Date.now()): ExileRecord | null {
-        return this.finish.get(endedAt, moderatorId, id)
+    roles(caseId: number): string[] {
+        return this.db.query<{ role_id: string }, [number]>(`
+            SELECT role_id FROM exile_roles WHERE case_id = ? ORDER BY rowid
+        `).all(caseId).map(row => row.role_id)
+    }
+
+    pendingRoles(userId: string): string[] {
+        return this.db.query<{ role_id: string }, [string]>(`
+            SELECT DISTINCT role_id FROM exiles JOIN exile_roles ON case_id = exiles.id
+            WHERE user_id = ? AND ended_at IS NOT NULL AND restored = 0 ORDER BY role_id
+        `).all(userId).map(row => row.role_id)
+    }
+
+    restored(userId: string, roleId: string): void {
+        this.db.query(`
+            UPDATE exile_roles SET restored = 1 WHERE role_id = ? AND case_id IN (
+                SELECT id FROM exiles WHERE user_id = ? AND ended_at IS NOT NULL
+            )
+        `).run(roleId, userId)
     }
 }

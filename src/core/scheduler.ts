@@ -4,6 +4,7 @@ export interface ScheduledTask {
     name: string
     intervalMs: number
     runOnStart?: boolean
+    quiet?: boolean
     run: () => void | Promise<void>
 }
 
@@ -23,7 +24,7 @@ export class Scheduler {
             throw new RangeError(`Invalid intervalMs for ${name}: ${task.intervalMs}`)
         }
         this.tasks.set(name, {
-            name, intervalMs: task.intervalMs, runOnStart: task.runOnStart, run: task.run.bind(task)
+            name, intervalMs: task.intervalMs, runOnStart: task.runOnStart, quiet: task.quiet, run: task.run.bind(task)
         })
     }
 
@@ -54,7 +55,7 @@ export class Scheduler {
         } finally {
             this.active.delete(task.name)
             done.resolve()
-            Logger.info(`Scheduler: ${task.name} finished in ${Math.round(performance.now() - start)} ms`)
+            if (!task.quiet) Logger.info(`Scheduler: ${task.name} finished in ${Math.round(performance.now() - start)} ms`)
         }
     }
 

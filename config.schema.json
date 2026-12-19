@@ -6,6 +6,13 @@
     "required": ["bot"],
     "properties": {
         "$schema": { "type": "string" },
+        "lang": {
+            "description": "Language tag for config/lang/<lang>.json. Also checked by Intl.getCanonicalLocales at startup.",
+            "type": "string",
+            "default": "en",
+            "maxLength": 35,
+            "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$"
+        },
         "checkInterval": {
             "description": "Polling interval. Numbers are hours. Maximum: 2147483647 ms.",
             "default": "2h",

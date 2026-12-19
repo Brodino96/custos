@@ -6,7 +6,8 @@
 		"start": "bun run src/main.ts",
 		"test": "bun test",
 		"dev": "bunx rolldown -c",
-		"bundle": "tsc --isolatedModules -p tsconfig.json --skipLibCheck && bunx rolldown -c"
+		"lang:types": "bun src/localization/generate.ts",
+		"bundle": "bun run lang:types && tsc --isolatedModules -p tsconfig.json --skipLibCheck && bunx rolldown -c"
 	},
 	"type": "module",
 	"devDependencies": {

@@ -3,6 +3,7 @@ import type {
 	ApplicationCommandOption, ApplicationCommandOptionData, ChatInputCommandInteraction,
 	Guild, Interaction, MessageContextMenuCommandInteraction, UserContextMenuCommandInteraction,
 } from "discord.js"
+import { english, type Translate } from "../localization"
 import Logger from "../utils/logger"
 
 type Interactions = {
@@ -54,6 +55,7 @@ function comparableOptions<T extends ApplicationCommandOptionData>(
 
 export class CommandRegistry {
 	private readonly commands = new Map<string, Command>()
+	constructor(private readonly t: Translate = english) {}
 
 	// Infer the callback from data.type even though the discriminant is nested.
 	add<D extends CommandData>(command: Definition<D>): void
@@ -107,7 +109,8 @@ export class CommandRegistry {
 			content = await (command as Definition<CommandData>).execute(interaction as Interactions[keyof Interactions])
 		} catch {
 			Logger.error(`Failed to execute command ${id}`)
-			content = "An error occurred while processing the command."
+			content = this.t("errors.unexpected")
+			if (!content.trim() || content.length > 2000) content = english("errors.unexpected")
 		}
 
 		try {

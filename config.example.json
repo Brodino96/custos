@@ -1,5 +1,6 @@
 {
     "$schema": "./config.schema.json",
+    "lang": "en",
     "checkInterval": 2,
     "bot": {
         "guildId": "111111111111111111"

@@ -2,6 +2,7 @@ import { ApplicationCommandType } from "discord.js"
 import type { ChatInputCommandInteraction, GuildMember, PartialGuildMember } from "discord.js"
 import type { Command } from "../core/commandRegistry"
 import type { RoleTimer } from "../database/repositories/joinRoles"
+import { english, type TranslationKey } from "../localization"
 import { TimedRoles } from "./joinRoles"
 
 export default class SwitchingRoles extends TimedRoles {
@@ -15,24 +16,30 @@ export default class SwitchingRoles extends TimedRoles {
         return this.timers.get(userId, roleId) !== null
     }
 
+    private text(key: Extract<TranslationKey, `switching.${string}`>) {
+        const value = (this.bot.t ?? english)(key)
+        const limit = key === "switching.description" ? 100 : 2000
+        return value.trim() && value.length <= limit ? value : english(key)
+    }
+
     readonly commands: Command[] = this.config.switchingRoles.temp.first ? [{
         data: {
             type: ApplicationCommandType.ChatInput,
             name: "updaterole",
-            description: "Check whether your timed role is ready to switch."
+            description: this.text("switching.description")
         },
         execute: async (interaction: ChatInputCommandInteraction): Promise<string> => {
-            if (interaction.guildId !== this.config.bot.guildId) return "This command is not available here."
+            if (interaction.guildId !== this.config.bot.guildId) return this.text("switching.unavailable")
             const { first, second } = this.config.switchingRoles.temp
             if (!first || !second || first === second || !this.roles.get(first)?.includes(second)) {
-                return "This role switch is not configured."
+                return this.text("switching.notConfigured")
             }
             return this.bot.withMember(interaction.user.id, async () => {
                 const timer = this.timers.get(interaction.user.id, first)
-                if (!timer) return "No active timer was found for this role."
+                if (!timer) return this.text("switching.noTimer")
                 const now = Date.now()
-                if (timer.dueAt > now) return "Your role is not ready to switch yet."
-                return await this.processTimer(timer, now) ? "Role updated!" : "No eligible role was updated."
+                if (timer.dueAt > now) return this.text("switching.notReady")
+                return await this.processTimer(timer, now) ? this.text("switching.updated") : this.text("switching.notUpdated")
             })
         }
     }] : []

@@ -3,6 +3,7 @@ import { ApplicationCommandType, type ChatInputCommandInteraction, type Client, 
 import { example } from "./fixtures"
 import { openDatabase } from "../src/database/database"
 import { Bot } from "../src/core/bot"
+import { createTranslator } from "../src/localization"
 import JoinRoles from "../src/modules/joinRoles"
 import SwitchingRoles from "../src/modules/switchingRoles"
 import PersistentRoles from "../src/modules/persistentRoles"
@@ -181,6 +182,33 @@ test("timed role tasks run at startup and convert fractional hours to millisecon
         await task.run()
     }
     expect(calls).toEqual(["fetch", "-temp", "fetch", "+a", "+b", "-old"])
+})
+
+test("updaterole translates its description and replies, falling back to English for missing keys", async () => {
+    const { bot, config, member } = setup("old")
+    const t = createTranslator("it", { switching: {
+        description: "Controlla il tuo ruolo temporaneo.", noTimer: "Nessun timer attivo.", updated: "Ruolo aggiornato!",
+    } })
+    Object.defineProperty(bot, "t", { value: t })
+    const command = new SwitchingRoles(bot, config).commands[0]!
+    expect(command.data).toMatchObject({ name: "updaterole", description: "Controlla il tuo ruolo temporaneo." })
+    const execute = command.execute as (interaction: ChatInputCommandInteraction) => Promise<string>
+    const request = (guildId: string) => execute({ guildId, user: { id: member.id } } as ChatInputCommandInteraction)
+    expect(await request("elsewhere")).toBe("This command is not available here.")
+    expect(await request(config.bot.guildId)).toBe("Nessun timer attivo.")
+    db.switchingRoles.schedule(member.id, "old", 1, 2)
+    expect(await request(config.bot.guildId)).toBe("Ruolo aggiornato!")
+})
+
+test("updaterole accepts 100-character descriptions but replaces oversized translations", () => {
+    for (const length of [100, 101]) {
+        const { bot, config } = setup()
+        const description = "a".repeat(length)
+        Object.defineProperty(bot, "t", { value: createTranslator("it", { switching: { description } }) })
+        expect(new SwitchingRoles(bot, config).commands[0]!.data).toMatchObject({
+            description: length === 100 ? description : "Check whether your timed role is ready to switch.",
+        })
+    }
 })
 
 test("updaterole requires the caller's own due timer and a matching configured pair", async () => {

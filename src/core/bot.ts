@@ -1,5 +1,6 @@
 import { Client, Events, type Guild, type GuildMember, type Interaction, type PartialGuildMember } from "discord.js"
 import type { CustosDatabase } from "../database/database"
+import { english, type Translate } from "../localization"
 import type { ConfigType } from "../utils/config"
 import Logger from "../utils/logger"
 import { validateGuildRoles } from "../utils/roles"
@@ -12,7 +13,7 @@ export class Bot {
     readonly permissions: Permissions
     private readonly modules: BotModule[] = []
     private readonly initialized: BotModule[] = []
-    private readonly commands = new CommandRegistry()
+    private readonly commands: CommandRegistry
     private readonly scheduler = new Scheduler()
     private readonly pending = new Set<Promise<void>>()
     private readonly memberQueues = new Map<string, Promise<void>>()
@@ -24,7 +25,9 @@ export class Bot {
         readonly config: ConfigType,
         readonly db: CustosDatabase,
         readonly client = new Client({ intents: ["Guilds", "GuildMembers"] }),
+        readonly t: Translate = english,
     ) {
+        this.commands = new CommandRegistry(t)
         this.permissions = new Permissions(config)
     }
 

@@ -16,6 +16,7 @@ const exile = { enabled: true, restrictedRoles: [b] }
 test("minimal config defaults are independent and disabled", () => {
     const options = parseConfig({ bot: { guildId } }, "env-token")
     expect(options.bot.token).toBe("env-token")
+    expect(options.lang).toBe("en")
     expect(options.checkInterval).toBe(2)
     expect(options.joinRoles).toEqual({ enabled: false, roles: [], expires: true, duration: 30 })
     expect(options.moderation).toEqual({
@@ -32,6 +33,26 @@ test("minimal config defaults are independent and disabled", () => {
     expect(() => parseConfig({ bot: { guildId, token: "PUT-YOUR-DISCORD-BOT-TOKEN-HERE" } })).toThrow("DISCORD_TOKEN")
     expect(Object.keys(example.bot)).toEqual(["guildId"])
     expect(parseConfig({ bot: { ...bot, clientId: a } }).bot.token).toBe(bot.token)
+})
+
+test("lang preserves safe locale tags and rejects unsafe or malformed values", () => {
+    expect(example.lang).toBe("en")
+    expect(schema.properties.lang).toMatchObject({ type: "string", default: "en", maxLength: 35 })
+    expect(schema.required).not.toContain("lang")
+    const pattern = new RegExp(schema.properties.lang.pattern)
+    const longest = "en-abcdefgh-ijklmnop-qrstuvwx-abcde"
+    for (const lang of ["it", "pT-br", "zh-Hant-TW", "es-419", "fil", longest]) {
+        expect(lang).toMatch(pattern)
+        expect(parseConfig({ bot, lang }).lang).toBe(lang)
+    }
+    for (const lang of ["", " en", "en\n", "../en", "en\\it", "en_US", "en.json", "en--US", "en-x-test", "abcd", "en-abcdefghi"]) {
+        expect(lang).not.toMatch(pattern)
+        expect(() => parseConfig({ bot, lang })).toThrow("config.json: lang:")
+    }
+    // A second region passes the pattern but is not a structurally valid locale.
+    for (const lang of ["en-US-GB", longest + "f", null, false, 42, {}, ["en"]]) {
+        expect(() => parseConfig({ bot, lang })).toThrow("config.json: lang:")
+    }
 })
 
 test("announcements require an explicit Discord channel ID or null", () => {

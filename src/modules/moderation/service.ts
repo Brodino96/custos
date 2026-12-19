@@ -3,6 +3,7 @@ import type { Bot } from "../../core/bot"
 import { BotModule } from "../../core/module"
 import type { ScheduledTask } from "../../core/scheduler"
 import type { CasesRepository } from "../../database/repositories/cases"
+import { english, type TranslationKey } from "../../localization"
 import Logger from "../../utils/logger"
 import { ModerationInteractions } from "./interactions"
 
@@ -16,7 +17,7 @@ export abstract class ModerationService extends BotModule {
 
     constructor(bot: Bot, private readonly kind: "warn" | "exile", protected readonly cases: CasesRepository) {
         super(bot)
-        this.ui = new ModerationInteractions(kind, this, this.config.moderation.announcementChannelId)
+        this.ui = new ModerationInteractions(kind, this, this.config.moderation.announcementChannelId, bot.t ?? english)
         this.commands = [this.ui.command]
     }
 
@@ -30,16 +31,21 @@ export abstract class ModerationService extends BotModule {
 
     handleInteraction(interaction: Interaction) { return this.ui.handle(interaction) }
 
+    private error(key: Extract<TranslationKey, `errors.${string}`>) {
+        const message = (this.bot.t ?? english)(key)
+        return new ModerationError(message.trim() && message.length <= 2000 ? message : english(key))
+    }
+
     private async actor(id: string) {
         const actor = await this.bot.guild.members.fetch({ user: id, force: true })
-        if (!this.authorized(actor)) throw new ModerationError("You don't have permission to do that.")
+        if (!this.authorized(actor)) throw this.error("errors.permissionDenied")
         return actor
     }
 
     private async target(actorId: string, userId: string) {
         const actor = await this.actor(actorId)
         const member = await this.bot.guild.members.fetch({ user: userId, force: true })
-        if (!this.bot.permissions.canModerate(actor, member)) throw new ModerationError("Cannot moderate this member.")
+        if (!this.bot.permissions.canModerate(actor, member)) throw this.error("errors.cannotModerate")
         return member
     }
 
@@ -56,13 +62,13 @@ export abstract class ModerationService extends BotModule {
         return this.bot.withMember(userId, async () => {
             const member = await this.target(actorId, userId)
             const now = Date.now()
-            if (!reason.trim() || reason.length > 1000) throw new ModerationError("A reason of 1–1000 characters is required.")
+            if (!reason.trim() || reason.length > 1000) throw this.error("errors.invalidReason")
             if (durationMs !== null && (!Number.isSafeInteger(durationMs) || durationMs <= 0 || now + durationMs >= Date.UTC(10000, 0))) {
-                throw new ModerationError("Invalid duration.")
+                throw this.error("errors.invalidDuration")
             }
             this.cases.expireUser(userId, now)
             const row = this.cases.add(userId, actorId, reason.trim(), durationMs === null ? null : now + durationMs, this.snapshot(member), now)
-            if (!row) throw new ModerationError("This member already has an active exile.")
+            if (!row) throw this.error("errors.activeExile")
             return { row, pending: await this.sync(userId, member) }
         })
     }
@@ -73,7 +79,7 @@ export abstract class ModerationService extends BotModule {
             const now = Date.now()
             this.cases.expireUser(userId, now)
             const row = this.cases.end(userId, id, actorId, now)
-            if (!row) throw new ModerationError("This case is no longer active for this member.")
+            if (!row) throw this.error("errors.inactiveCase")
             return { row, pending: await this.sync(userId, member) }
         })
     }

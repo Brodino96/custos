@@ -1,5 +1,6 @@
 import { openDatabase } from "./database/database"
 import { Bot } from "./core/bot"
+import { loadLanguage } from "./localization"
 import Exile from "./modules/exile"
 import JoinRoles from "./modules/joinRoles"
 import PersistentRoles from "./modules/persistentRoles"
@@ -8,8 +9,9 @@ import Warns from "./modules/warns"
 import loadConfig from "./utils/config"
 
 const config = loadConfig()
+const t = loadLanguage(config.lang)
 const db = openDatabase(config.bot.guildId)
-const bot = new Bot(config, db)
+const bot = new Bot(config, db, undefined, t)
 
 async function shutdown() {
 	try {

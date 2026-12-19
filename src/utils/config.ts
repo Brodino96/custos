@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import configExample from "../../config.example.json"
+import { loadLanguage } from "../localization"
 import Logger from "./logger"
 import { parseConfig, type ConfigType } from "./parseConfig"
 
@@ -11,7 +12,8 @@ export default function loadConfig(): ConfigType {
 		mkdirSync("./config", { recursive: true, mode: 0o700 })
 		const template = { ...configExample, $schema: "../config.schema.json" }
 		writeFileSync(CONFIG_PATH, JSON.stringify(template, null, 4) + "\n", { flag: "wx", mode: 0o600 })
-		Logger.error(`Created ${CONFIG_PATH}. Set bot.guildId, set DISCORD_TOKEN in .env or your environment, configure enabled features, then restart Custos.`)
+		const t = loadLanguage("en")
+		Logger.error(t("startup.created", { path: CONFIG_PATH }))
 		process.exit(1)
 	}
 

@@ -4,6 +4,7 @@ import type {
 	ChatInputCommandInteraction, Guild, Interaction, MessageContextMenuCommandInteraction, UserContextMenuCommandInteraction,
 } from "discord.js"
 import { CommandRegistry, type Command } from "../src/core/commandRegistry"
+import { createTranslator } from "../src/localization"
 import Logger from "../src/utils/logger"
 
 function request(commandType = Type.User, commandName = "inspect") {
@@ -118,6 +119,23 @@ test("waits for ephemeral acknowledgement before starting a slow command", async
 	expect(input.editReply).toHaveBeenCalledWith("finished")
 })
 
+test("handler failures localize only the public reply and respect Discord's limit", async () => {
+	const log = spyOn(Logger, "error").mockImplementation(() => {})
+	try {
+		for (const unexpected of ["Errore imprevisto.", "a".repeat(2000), "a".repeat(2001)]) {
+			const registry = new CommandRegistry(createTranslator("it", { errors: { unexpected } }))
+			const { input, interaction } = request()
+			registry.add({ data: user, execute: async () => { throw new Error("private detail") } })
+			await registry.handle(interaction)
+			expect(input.editReply).toHaveBeenCalledWith(unexpected.length <= 2000
+				? unexpected : "An error occurred while processing the command.")
+			expect(log).toHaveBeenCalledWith(`Failed to execute command ${Type.User}:inspect`)
+		}
+	} finally {
+		log.mockRestore()
+	}
+})
+
 for (const failure of ["defer", "handler", "edit", "handler and edit"]) {
 	test(`contains ${failure} failure without retrying replies`, async () => {
 		const log = spyOn(Logger, "error").mockImplementation(() => {})
@@ -138,6 +156,7 @@ for (const failure of ["defer", "handler", "edit", "handler and edit"]) {
 			expect(execute).toHaveBeenCalledTimes(failure === "defer" ? 0 : 1)
 			expect(input.editReply).toHaveBeenCalledTimes(failure === "defer" ? 0 : 1)
 			if (failure.includes("handler")) {
+				expect(input.editReply).toHaveBeenCalledWith("An error occurred while processing the command.")
 				expect(input.editReply.mock.calls[0]![0]).not.toContain(error.message)
 			}
 			expect(input.reply).not.toHaveBeenCalled()

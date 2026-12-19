@@ -8,6 +8,7 @@ import type {
 } from "discord.js"
 import type { Command } from "../../core/commandRegistry"
 import type { CaseRow } from "../../database/repositories/cases"
+import { english, type Translate } from "../../localization"
 import { parseModerationDuration } from "../../utils/duration"
 import Logger from "../../utils/logger"
 import { ModerationError } from "./service"
@@ -23,24 +24,22 @@ type View = { mode: "info" | "remove", filter: Filter, page: number }
 type Step = { mode: "add" } | { mode: "confirm", id: number } | { mode: "detail", back: View } | (View & { ids: number[], next: boolean })
 type Session = { target: Target, step: Step, deadline: number }
 const pageSize = 4
-const stale = "This action is invalid or expired. Run the command again."
-const durationHelp = "Enter a duration such as 1d, or explicitly enter permanent or infinite."
 
 function clip(text: string, limit: number) {
     return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…"
 }
 
-function message(title: string, description: string, components: Controls = []) {
-    return { embeds: [{ title, description: clip(description, 4096) }], components, allowedMentions: { parse: [] } }
+function embed(title: string, description: string) {
+    return { title: clip(title, 256), description: clip(description, 4096) }
 }
 
-function failure(error: unknown) {
-    return message("Moderation", error instanceof ModerationError ? error.message : "Something went wrong. Check the case history before retrying.")
+function message(title: string, description: string, components: Controls = []) {
+    return { embeds: [embed(title, description)], components, allowedMentions: { parse: [] } }
 }
 
 function button(custom_id: string, label: string, disabled = false,
     style: APIButtonComponentWithCustomId["style"] = ButtonStyle.Secondary): APIButtonComponentWithCustomId {
-    return { type: ComponentType.Button, custom_id, label, disabled, style }
+    return { type: ComponentType.Button, custom_id, label: clip(label, 80), disabled, style }
 }
 
 function time(ms: number) {
@@ -59,24 +58,30 @@ export class ModerationInteractions {
     private readonly sessions = new Map<string, Session>()
     private readonly removing = new Set<number>()
     private readonly prefix: string
-    private readonly noun: string
 
     constructor(private readonly kind: Kind, private readonly service: ModerationService,
-        private readonly channelId?: string | null) {
+        private readonly channelId?: string | null, private readonly t: Translate = english) {
         this.prefix = `moderation:${kind}:`
-        this.noun = kind === "warn" ? "Warning" : "Exile"
         this.command = {
             data: {
-                type: ApplicationCommandType.ChatInput, name: kind, description: `Manage member ${this.noun.toLowerCase()}s`,
-                options: ["add", "remove", "info"].map(name => ({
+                type: ApplicationCommandType.ChatInput, name: kind, description: clip(t(`moderation.${kind}.description`), 100),
+                options: (["add", "remove", "info"] as const).map(name => ({
                     type: ApplicationCommandOptionType.Subcommand as const, name,
-                    description: `${this.noun}: ${name === "info" ? "view history" : name}`,
-                    options: [{ type: ApplicationCommandOptionType.User as const, name: "member", description: "Member to moderate", required: true }],
+                    description: clip(t(`moderation.${kind}.${name}`), 100),
+                    options: [{ type: ApplicationCommandOptionType.User as const, name: "member",
+                        description: clip(t("moderation.memberOption"), 100), required: true }],
                 })),
             },
             interactive: true,
             execute: async (i: ChatInputCommandInteraction) => this.execute(i),
         }
+    }
+
+    private readonly failure = (error: unknown) => message(this.t("moderation.errors.title"),
+        error instanceof ModerationError ? error.message : this.t("moderation.errors.unexpected"))
+
+    private stale() {
+        return message(this.t("moderation.errors.unavailable"), this.t("moderation.errors.stale"))
     }
 
     private session(target: Target, step: Step) {
@@ -99,36 +104,39 @@ export class ModerationInteractions {
             try {
                 const member = i.guild?.members.cache.get(target.actor) ?? (i.inCachedGuild?.() ? i.member : null)
                 if (!member || !this.service.authorized(member)) {
-                    await i.reply({ ...message("Access denied", "You need moderator permission to do that."), flags: MessageFlags.Ephemeral })
+                    await i.reply({ ...message(this.t("moderation.errors.denied"), this.t("moderation.errors.permission")), flags: MessageFlags.Ephemeral })
                     return
                 }
                 const channelName = this.channelId && i.guild?.channels.cache.get(this.channelId)?.name
                 await i.showModal({
-                    custom_id: this.session(target, { mode }) + "submit", title: `Add ${this.noun.toLowerCase()} · ${target.user}`,
+                    custom_id: this.session(target, { mode }) + "submit",
+                    title: clip(this.t(`moderation.${this.kind}.modal`, { userId: target.user }), 45),
                     components: [
-                        { type: ComponentType.Label, label: "Reason", component: {
+                        { type: ComponentType.Label, label: clip(this.t("moderation.modal.reason"), 45), component: {
                             type: ComponentType.TextInput, custom_id: "reason", required: true,
                             style: TextInputStyle.Paragraph, max_length: 1000,
                         } },
-                        { type: ComponentType.Label, label: "Duration (e.g. 1d, permanent or infinite)", component: {
+                        { type: ComponentType.Label, label: clip(this.t("moderation.modal.duration"), 45), component: {
                             type: ComponentType.TextInput, custom_id: "duration",
                             style: TextInputStyle.Short, required: true, max_length: 64,
                         } },
                         ...(this.channelId ? [{
-                            type: ComponentType.Label as const, label: "Announce in channel",
-                            description: `Share the member, case ID, reason and expiry in ${channelName ? `#${clip(channelName, 48)}` : `channel ${this.channelId}`}.`,
+                            type: ComponentType.Label as const, label: clip(this.t("moderation.modal.announce"), 45),
+                            description: clip(channelName
+                                ? this.t("moderation.modal.namedChannel", { channel: `#${clip(channelName, 48)}` })
+                                : this.t("moderation.modal.channelById", { channelId: this.channelId }), 100),
                             component: { type: ComponentType.Checkbox as const, custom_id: "announce", default: false },
                         }] : []),
                     ],
                 })
             } catch (error) {
-                await i.reply({ ...failure(error), flags: MessageFlags.Ephemeral })
+                await i.reply({ ...this.failure(error), flags: MessageFlags.Ephemeral })
             }
             return
         }
         await i.deferReply({ flags: MessageFlags.Ephemeral })
         const view: View = mode === "remove" ? { mode, filter: "Active", page: 0 } : { mode: "info", filter: "All", page: 0 }
-        await i.editReply(await this.list(target, view).catch(failure))
+        await i.editReply(await this.list(target, view).catch(this.failure))
     }
 
     public async handle(i: Interaction): Promise<void> {
@@ -138,36 +146,37 @@ export class ModerationInteractions {
         const session = this.sessions.get(key)
         if (!session || extra !== undefined || session.deadline <= Date.now() ||
             session.target.actor !== i.user.id || session.target.guild !== i.guildId) {
-            await i.reply({ ...message("Unavailable", stale), flags: MessageFlags.Ephemeral })
+            await i.reply({ ...this.stale(), flags: MessageFlags.Ephemeral })
             return
         }
         // Claim the entire view before the first await, including sibling buttons.
         this.sessions.delete(key)
         if (i.isModalSubmit()) await i.deferReply({ flags: MessageFlags.Ephemeral })
         else await i.deferUpdate()
-        await i.editReply(await this.advance(i, session, action).catch(failure))
+        await i.editReply(await this.advance(i, session, action).catch(this.failure))
     }
 
     private async advance(i: Control, { target, step }: Session, action: string) {
-        const invalid = message("Unavailable", stale)
+        const invalid = this.stale()
         if (step.mode === "add") {
             if (!i.isModalSubmit() || action !== "submit") return invalid
             const reason = i.fields.getTextInputValue("reason").trim()
             const input = i.fields.getTextInputValue("duration").trim()
-            if (!reason || reason.length > 1000) return message("Invalid reason", "Enter a reason of 1–1000 characters.")
+            if (!reason || reason.length > 1000) return message(this.t("moderation.errors.invalidReason"), this.t("moderation.errors.reasonHelp"))
+            const invalidDuration = () => message(this.t("moderation.errors.invalidDuration"), this.t("moderation.errors.durationHelp"))
             let duration: number | null
             try {
-                if (!input || input.length > 64) return message("Invalid duration", durationHelp)
+                if (!input || input.length > 64) return invalidDuration()
                 duration = parseModerationDuration(input)
             } catch {
-                return message("Invalid duration", durationHelp)
+                return invalidDuration()
             }
             const announce = this.channelId && i.fields.getCheckbox("announce") === true
             const result = await this.service.add(target.actor, target.user, reason, duration)
             const notice = announce ? await this.announce(i, result.row) : ""
             return this.receipt(target, "added", result, notice)
         }
-        if (i.isButton() && action === "cancel") return message("Cancelled", "No changes were made.")
+        if (i.isButton() && action === "cancel") return message(this.t("moderation.dialog.cancelled"), this.t("moderation.dialog.unchanged"))
         if (step.mode === "detail") return i.isButton() && action === "back" ? this.list(target, step.back) : invalid
         if (step.mode === "confirm") {
             if (!i.isButton() || action !== "confirm") return invalid
@@ -193,8 +202,8 @@ export class ModerationInteractions {
                 const row = (await this.service.history(target.actor, target.user)).find(r => r.user_id === target.user && r.id === id)
                 if (!row) return invalid
                 const base = this.session(target, { mode: "detail", back: { mode: "info", filter: step.filter, page: step.page } })
-                return message(`${this.noun} ${this.label(id)}`, `Member: <@${target.user}>\n${this.details(row, false)}`, [
-                    { type: ComponentType.ActionRow, components: [button(base + "back", "Back to history")] },
+                return message(this.t(`moderation.${this.kind}.detail`, { caseId: this.label(id) }), this.caseBody(row), [
+                    { type: ComponentType.ActionRow, components: [button(base + "back", this.t("moderation.history.back"))] },
                 ])
             }
             if (step.mode === "remove" && action === "pick") {
@@ -232,53 +241,82 @@ export class ModerationInteractions {
             await channel.send({
                 allowedMentions: { parse: [] },
                 embeds: [{
-                    title: `${this.noun} issued · ${this.label(row.id)}`,
+                    ...embed(this.t(`moderation.${this.kind}.issued`, { caseId: this.label(row.id) }),
+                        this.t("moderation.announcement.body", {
+                            member: `<@${row.user_id}>`, expiry: this.expiry(row), reason: escapeMarkdown(row.reason ?? ""),
+                        })),
                     color: this.kind === "warn" ? 0xf5a623 : 0xd64545,
-                    description: `Member: <@${row.user_id}>\nExpiry: ${row.expires_at === null ? "Permanent" : time(row.expires_at)}\n\n**Reason**\n${escapeMarkdown(row.reason ?? "")}`,
                 }],
             })
-            return `Announced in <#${id}>.`
+            return this.t("moderation.announcement.sent", { channel: `<#${id}>` })
         } catch {
             Logger.error(`Could not confirm announcement for ${this.label(row.id)} in channel ${id}`)
-            return `Case saved, but announcement delivery could not be confirmed. Check channel ${id} and bot permissions. Do not resubmit the case.`
+            return this.t("moderation.announcement.failed", { channelId: id })
         }
     }
 
-    private receipt(target: Target, verb: string, { row, pending }: { row: CaseRow, pending: boolean }, notice = "") {
+    private receipt(target: Target, verb: "added" | "removed", { row, pending }: { row: CaseRow, pending: boolean }, notice = "") {
         if (row.user_id !== target.user) throw new Error("Unexpected case owner")
-        return message(`${this.noun} ${this.label(row.id)} ${verb}`,
-            `Member: <@${target.user}>${pending ? "\nRole updates pending." : ""}${notice ? `\n${notice}` : ""}\n${this.details(row, false)}`)
+        return message(this.t(`moderation.${this.kind}.${verb}`, { caseId: this.label(row.id) }), this.caseBody(row, pending, notice))
+    }
+
+    private caseBody(row: CaseRow, pending = false, notice = "") {
+        const details = [pending && this.t("moderation.details.pending"), notice, this.details(row, false)].filter(Boolean).join("\n")
+        return this.t("moderation.details.body", { member: `<@${row.user_id}>`, details })
+    }
+
+    private expiry(row: CaseRow) {
+        return row.expires_at === null ? this.t("common.permanent") : time(row.expires_at)
     }
 
     private details(row: CaseRow, compact: boolean) {
+        const state = this.t(`moderation.filters.${status(row)}`)
         const lines = [
-            `**${this.label(row.id)} · ${status(row)}**`,
-            `Moderator: <@${row.moderator_id}> · Issued: ${time(row.created_at)}`,
-            `Expiry: ${row.expires_at === null ? "Permanent" : time(row.expires_at)}`,
+            this.t("moderation.details.heading", { caseId: this.label(row.id), status: state }),
+            this.t("moderation.details.issued", { moderator: `<@${row.moderator_id}>`, time: time(row.created_at) }),
+            this.t("moderation.details.expiry", { expiry: this.expiry(row) }),
         ]
-        if (row.ended_at !== null) lines.push(`${status(row)}: ${time(row.ended_at)}${row.ended_by ? ` by <@${row.ended_by}>` : ""}`)
+        if (row.ended_at !== null) {
+            const ended = { status: state, time: time(row.ended_at) }
+            lines.push(row.ended_by
+                ? this.t("moderation.details.endedBy", { ...ended, moderator: `<@${row.ended_by}>` })
+                : this.t("moderation.details.ended", ended))
+        }
         if (this.kind === "exile") {
             const roles = this.service.roles(row.id).map(id => `<@&${id}>`).join(" ")
-            lines.push(`Saved roles: ${clip(roles, compact ? 300 : 1400) || "None"}`)
+            lines.push(this.t("moderation.details.roles", { roles: clip(roles, compact ? 300 : 1400) || this.t("common.none") }))
         }
-        lines.push(`Reason: ${clip(escapeMarkdown(row.reason || "Not recorded"), compact ? 400 : 2000)}`)
+        const reason = row.reason ? escapeMarkdown(row.reason) : this.t("moderation.details.notRecorded")
+        lines.push(this.t("moderation.details.reason", { reason: clip(reason, compact ? 400 : 2000) }))
         return lines.join("\n")
     }
 
     private confirm(target: Target, row: CaseRow) {
         const base = this.session(target, { mode: "confirm", id: row.id })
-        return message(`Remove ${this.label(row.id)}?`, `Member: <@${target.user}>\n${this.details(row, false)}`, [
+        return message(this.t("moderation.dialog.remove", { caseId: this.label(row.id) }), this.caseBody(row), [
             { type: ComponentType.ActionRow, components: [
-                button(base + "confirm", "Confirm removal", false, ButtonStyle.Danger), button(base + "cancel", "Cancel"),
+                button(base + "confirm", this.t("moderation.dialog.confirm"), false, ButtonStyle.Danger),
+                button(base + "cancel", this.t("common.cancel")),
             ] },
         ])
+    }
+
+    private filterOptions(selected: Filter) {
+        const labels = filters.map(value => clip(this.t(`moderation.filters.${value}`).trim(), 100))
+        // Prefix every option on collision so even a translated suffix cannot clash.
+        const distinct = new Set(labels).size === labels.length
+        return filters.map((value, index) => ({
+            label: distinct ? labels[index] : clip(`${index + 1}. ${labels[index]}`, 100),
+            value, default: selected === value,
+        }))
     }
 
     private async list(target: Target, view: View) {
         const history = await this.service.history(target.actor, target.user)
         const rows = history.filter(r => r.user_id === target.user && (view.filter === "All" || status(r) === view.filter))
         const removing = view.mode === "remove"
-        if (removing && !rows.length) return message(this.noun, `No active cases for <@${target.user}>.`)
+        const member = `<@${target.user}>`
+        if (removing && !rows.length) return message(this.t(`moderation.${this.kind}.title`), this.t("moderation.dialog.noActive", { member }))
         if (removing && this.kind === "exile") return this.confirm(target, rows[0])
 
         const pages = Math.max(1, Math.ceil(rows.length / pageSize))
@@ -288,21 +326,27 @@ export class ModerationInteractions {
         const base = this.session(target, { ...view, page, next, ids: visible.map(r => r.id) })
         const controls: Controls = [{ type: ComponentType.ActionRow, components: [{
             type: ComponentType.StringSelect, custom_id: base + (removing ? "pick" : "filter"),
-            placeholder: removing ? "Choose a warning to remove" : "Filter by status",
+            placeholder: clip(removing ? this.t("moderation.warn.pick") : this.t("moderation.history.filter"), 150),
             options: removing ? visible.map(r => ({ label: this.label(r.id), value: String(r.id) }))
-                : filters.map(value => ({ label: value, value, default: view.filter === value })),
+                : this.filterOptions(view.filter),
         }] }]
         if (!removing && visible.length) controls.push({ type: ComponentType.ActionRow, components: [{
-            type: ComponentType.StringSelect, custom_id: base + "detail", placeholder: "View full case details",
+            type: ComponentType.StringSelect, custom_id: base + "detail", placeholder: clip(this.t("moderation.history.detail"), 150),
             options: visible.map(r => ({ label: this.label(r.id), value: String(r.id) })),
         }] })
         const buttons = []
-        if (pages > 1) buttons.push(button(base + "prev", "Previous", !page), button(base + "next", "Next", !next))
-        if (removing) buttons.push(button(base + "cancel", "Cancel"))
+        if (pages > 1) buttons.push(button(base + "prev", this.t("common.previous"), !page), button(base + "next", this.t("common.next"), !next))
+        if (removing) buttons.push(button(base + "cancel", this.t("common.cancel")))
         if (buttons.length) controls.push({ type: ComponentType.ActionRow, components: buttons })
-        const heading = removing ? "Remove warning" : `${this.noun} history · ${view.filter}`
-        const body = visible.map(row => this.details(row, true)).join("\n\n") || "No matching cases."
+        const pagination = { page: String(page + 1), pages: String(pages) }
+        const heading = removing ? this.t("moderation.warn.removeTitle", pagination)
+            : this.t(`moderation.${this.kind}.history`, { ...pagination, filter: this.t(`moderation.filters.${view.filter}`) })
+        const cases = visible.map(row => this.details(row, true)).join("\n\n") || this.t("moderation.history.empty")
         const activeCount = history.filter(r => r.user_id === target.user && status(r) === "Active").length
-        return message(`${heading} · ${page + 1}/${pages}`, `Member: <@${target.user}> · ${activeCount} active · ${rows.length} matching\n\n${body}`, controls)
+        return message(heading, this.t("moderation.history.body", {
+            member, cases,
+            active: this.t("moderation.history.active", { count: activeCount }),
+            matching: this.t("moderation.history.matching", { count: rows.length }),
+        }), controls)
     }
 }

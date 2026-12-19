@@ -1,4 +1,5 @@
 import example from "../../config.example.json"
+import { isLanguageTag } from "../localization"
 import { parseConfigDuration as duration } from "./duration"
 import { validateRoleAssignments } from "./roles"
 import type { DeepReadonly } from "./types/readonly"
@@ -8,6 +9,7 @@ type RoleFeature = Feature & { roles: string[] }
 
 // Keep the original numeric units at the module boundary: hours for polling, days otherwise.
 export type ConfigType = DeepReadonly<{
+    lang: string
     bot: { guildId: string, token: string, clientId?: string }
     checkInterval: number
     joinRoles: RoleFeature & { expires: boolean, duration: number }
@@ -66,6 +68,8 @@ function snowflake(value: unknown, path: string): string {
 export function parseConfig(input: unknown, envToken?: string): ConfigType {
     const root = section(input, "root", Object.keys(example))
     if (root.$schema !== undefined && typeof root.$schema !== "string") invalid("$schema", "expected a string")
+    const lang = root.lang === undefined ? example.lang : root.lang
+    if (!isLanguageTag(lang)) invalid("lang", "expected a valid language tag of at most 35 characters, such as en or pt-BR")
     // Older configs may still contain credentials and a client ID. Never generate either.
     const bot = section(root.bot, "bot", ["guildId", "token", "clientId"])
     const guildId = snowflake(bot.guildId, "bot.guildId")
@@ -120,6 +124,7 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
         ? roleList(moderators, "moderation.moderatorRoles") : []
 
     const config: ConfigType = {
+        lang,
         bot: { guildId, token: token.trim(), clientId },
         checkInterval: duration(root.checkInterval, "checkInterval", 2),
         persistentRoles: { enabled: persistent.enabled },

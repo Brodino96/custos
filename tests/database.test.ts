@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import example from "../config.example.json"
 import { openDatabase } from "../src/database/database"
 import { migrate } from "../src/database/migrations"
 import initial from "../src/database/migrations/001_initial"
@@ -172,21 +173,35 @@ test("two connections share unlimited warnings but cannot duplicate active exile
 for (const entry of ["src/main.ts", "dist/main.js"]) {
     const script = join(import.meta.dir, "..", entry)
     if (entry.startsWith("dist/") && !existsSync(script)) continue
-    test(`${entry}: first run generates config; wrong guild stops before Discord login`, () => {
+    test(`${entry}: first run generates config, honors English overrides; wrong guild stops before Discord login`, () => {
         const cwd = mkdtempSync(join(tmpdir(), "custos-start-"))
         const run = (token = "") => Bun.spawnSync([process.execPath, script], {
             cwd, timeout: 5000, env: { ...process.env, DISCORD_TOKEN: token }
         })
         try {
-            expect(run("private-placeholder").exitCode).toBe(1)
+            const first = run("private-placeholder")
+            expect(first.exitCode).toBe(1)
             const config = join(cwd, "config", "config.json")
+            const language = join(cwd, "config", "lang", "en.json")
+            const message = "Created {path}. Set bot.guildId, set DISCORD_TOKEN in .env or your environment, configure enabled features, then restart Custos."
+            const template = readFileSync(language, "utf8")
+            expect(JSON.stringify(JSON.parse(template))).toContain(message)
+            expect(first.stdout.toString()).toContain(message.replace("{path}", "./config/config.json"))
             const path = join(cwd, "data", "custos.sqlite")
             const settings = JSON.parse(readFileSync(config, "utf8"))
-            expect(settings.$schema).toBe("../config.schema.json")
+            expect(settings).toEqual({ ...example, lang: "en", $schema: "../config.schema.json" })
             expect(Object.keys(settings.bot)).toEqual(["guildId"])
             expect(JSON.stringify(settings)).not.toContain("private-placeholder")
             expect(Object.keys(settings.moderation.warn).sort()).toEqual(["enabled", "roleId"])
             expect(Object.keys(settings.moderation.exile).sort()).toEqual(["enabled", "restrictedRoles", "roleId"])
+            rmSync(config)
+            const custom = "Please configure {path} before restarting."
+            writeFileSync(language, template.replace(message, custom))
+            const overridden = run()
+            expect(overridden.exitCode).toBe(1)
+            expect(overridden.stdout.toString()).toContain("Please configure ./config/config.json before restarting.")
+            expect(readFileSync(language, "utf8")).toContain(custom)
+            expect(existsSync(path)).toBe(false)
             expect(run().exitCode).toBe(1)
             writeFileSync(config, '{"bot":{"token":"private-placeholder",}}')
             const malformed = run().stderr.toString()
@@ -202,9 +217,15 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             }
             settings.bot.guildId = "123456789012345678"
             settings.bot.token = "not-a-real-token"
+            settings.lang = "it"
+            const italian = join(cwd, "config", "lang", "it.json")
+            const partial = JSON.stringify({ common: { cancel: "Annulla" } })
+            writeFileSync(italian, partial)
             writeFileSync(config, JSON.stringify(settings))
             const rejected = run()
             expect(rejected.exitCode).toBe(1)
+            expect(rejected.stdout.toString()).toMatch(/it: \d+ missing or invalid messages/)
+            expect(readFileSync(italian, "utf8")).toBe(partial)
             expect(rejected.stderr.toString()).toContain("Database guild does not match")
             writeFileSync(config, JSON.stringify({ bot: { guildId: settings.bot.guildId } }))
             expect(run("private-placeholder").stderr.toString()).toContain("Database guild does not match")

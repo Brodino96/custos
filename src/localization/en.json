@@ -1,0 +1,119 @@
+{
+    "startup": {
+        "created": "Created {path}. Set bot.guildId, set DISCORD_TOKEN in .env or your environment, configure enabled features, then restart Custos."
+    },
+    "common": {
+        "cancel": "Cancel",
+        "next": "Next",
+        "previous": "Previous",
+        "permanent": "Permanent",
+        "none": "None"
+    },
+    "switching": {
+        "description": "Check whether your timed role is ready to switch.",
+        "unavailable": "This command is not available here.",
+        "notConfigured": "This role switch is not configured.",
+        "noTimer": "No active timer was found for this role.",
+        "notReady": "Your role is not ready to switch yet.",
+        "updated": "Role updated!",
+        "notUpdated": "No eligible role was updated."
+    },
+    "errors": {
+        "unexpected": "An error occurred while processing the command.",
+        "permissionDenied": "You don't have permission to do that.",
+        "cannotModerate": "Cannot moderate this member.",
+        "invalidReason": "A reason of 1–1000 characters is required.",
+        "invalidDuration": "Invalid duration.",
+        "activeExile": "This member already has an active exile.",
+        "inactiveCase": "This case is no longer active for this member."
+    },
+    "moderation": {
+    "warn": {
+        "title": "Warning",
+        "description": "Manage member warnings",
+        "add": "Warning: add",
+        "remove": "Warning: remove",
+        "info": "Warning: view history",
+        "modal": "Add warning · {userId}",
+        "detail": "Warning {caseId}",
+        "issued": "Warning issued · {caseId}",
+        "added": "Warning {caseId} added",
+        "removed": "Warning {caseId} removed",
+        "history": "Warning history · {filter} · {page}/{pages}",
+        "removeTitle": "Remove warning · {page}/{pages}",
+        "pick": "Choose a warning to remove"
+    },
+    "exile": {
+        "title": "Exile",
+        "description": "Manage member exiles",
+        "add": "Exile: add",
+        "remove": "Exile: remove",
+        "info": "Exile: view history",
+        "modal": "Add exile · {userId}",
+        "detail": "Exile {caseId}",
+        "issued": "Exile issued · {caseId}",
+        "added": "Exile {caseId} added",
+        "removed": "Exile {caseId} removed",
+        "history": "Exile history · {filter} · {page}/{pages}"
+    },
+    "memberOption": "Member to moderate",
+    "modal": {
+        "reason": "Reason",
+        "duration": "Duration (e.g. 1d, permanent or infinite)",
+        "announce": "Announce in channel",
+        "namedChannel": "Share the member, case ID, reason and expiry in {channel}.",
+        "channelById": "Share the member, case ID, reason and expiry in channel {channelId}."
+    },
+    "errors": {
+        "title": "Moderation",
+        "unexpected": "Something went wrong. Check the case history before retrying.",
+        "denied": "Access denied",
+        "permission": "You need moderator permission to do that.",
+        "unavailable": "Unavailable",
+        "stale": "This action is invalid or expired. Run the command again.",
+        "invalidReason": "Invalid reason",
+        "reasonHelp": "Enter a reason of 1–1000 characters.",
+        "invalidDuration": "Invalid duration",
+        "durationHelp": "Enter a duration such as 1d, or explicitly enter permanent or infinite."
+    },
+    "announcement": {
+        "body": "Member: {member}\nExpiry: {expiry}\n\n**Reason**\n{reason}",
+        "sent": "Announced in {channel}.",
+        "failed": "Case saved, but announcement delivery could not be confirmed. Check channel {channelId} and bot permissions. Do not resubmit the case."
+    },
+    "dialog": {
+        "remove": "Remove {caseId}?",
+        "confirm": "Confirm removal",
+        "cancelled": "Cancelled",
+        "unchanged": "No changes were made.",
+        "noActive": "No active cases for {member}."
+    },
+    "details": {
+        "body": "Member: {member}\n{details}",
+        "pending": "Role updates pending.",
+        "heading": "**{caseId} · {status}**",
+        "issued": "Moderator: {moderator} · Issued: {time}",
+        "expiry": "Expiry: {expiry}",
+        "ended": "{status}: {time}",
+        "endedBy": "{status}: {time} by {moderator}",
+        "roles": "Saved roles: {roles}",
+        "reason": "Reason: {reason}",
+        "notRecorded": "Not recorded"
+    },
+    "filters": {
+        "All": "All",
+        "Active": "Active",
+        "Removed": "Removed",
+        "Expired": "Expired"
+    },
+    "history": {
+        "filter": "Filter by status",
+        "detail": "View full case details",
+        "back": "Back to history",
+        "empty": "No matching cases.",
+        "active": { "one": "{count} active", "other": "{count} active" },
+        "matching": { "one": "{count} matching", "other": "{count} matching" },
+        "body": "Member: {member} · {active} · {matching}\n\n{cases}"
+    }
+    }
+}

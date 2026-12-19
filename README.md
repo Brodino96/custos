@@ -43,7 +43,7 @@ Set `DISCORD_TOKEN` in the environment or in a private `.env` file beside
 New configurations generate only `bot.guildId` under `bot`. Older `bot.token`
 values still work if `DISCORD_TOKEN` is empty or unset. To migrate, set the
 environment variable first, then remove `bot.token` and the unused `bot.clientId`.
-Existing files are not overwritten on startup.
+Custos never overwrites an existing `config/config.json` on startup.
 
 Minimal `config/config.json` with `DISCORD_TOKEN` set (replace the guild ID):
 
@@ -94,6 +94,40 @@ guild commands** on startup, removing commands not declared by enabled modules.
 Global commands are not changed. `/updaterole` checks the configured
 `switchingRoles.temp` pair against `switchingRoles.roles` and requires a due
 SQLite timer. It never infers eligibility from missing audit history.
+
+### Language and translations
+
+Set the top-level `lang` in `config/config.json` to choose one language for the
+whole guild. It defaults to `"en"`. Custos translates messages and command
+descriptions, but command names stay the same. It doesn't switch languages based
+on individual Discord locales. Diagnostic logs and technical configuration errors
+remain in English.
+
+On first start, Custos creates `config/lang/en.json` outside the bundle. Edit it
+to customize English, including the first-start instructions. On later starts,
+Custos adds only missing keys and preserves your custom text.
+
+For Italian, set `"lang": "it"` and copy just the entries you want to translate
+from `config/lang/en.json` into `config/lang/it.json`, keeping the same keys.
+Missing translations fall back to English. Restart Custos to apply edits; no
+rebuild is needed. There is no language whitelist. Use a valid language tag of
+at most 35 characters (such as `pt-BR`) and match its casing in the filename.
+
+Keep named placeholders such as `{caseId}` intact. For plural messages, translate
+both `one` and `other` and keep `{count}`, for example
+`{"one": "{count} avviso", "other": "{count} avvisi"}`.
+Languages can also supply `zero`, `two`, `few` and `many` as appropriate for
+their plural rules. Invalid entries fall back individually; malformed files are
+left untouched. Case identifiers, duration input (`7d`, `permanent`, `infinite`)
+and member-provided text are not translated.
+
+For development, add new English messages to `src/localization/en.json`, then
+run `bun run lang:types` (also run by `bun run bundle`). Commit the generated
+`parameters.ts` with the dictionary. Use `bot.t` with a dotted key and its named
+values; numeric arguments use locale formatting, so pass IDs as strings.
+Keep interaction IDs, option values and persisted status identifiers stable;
+translate only their displayed labels. Use complete messages instead of joining
+translated fragments, so translations can change the order of the arguments.
 
 ### Moderation
 
@@ -212,7 +246,8 @@ check. Use a separate empty data directory for another guild, not a renamed copy
 Use a persistent **local** filesystem, not a network share. Mount the whole data
 directory, not just the database: SQLite must create, update and remove `-wal`
 and `-shm` files alongside it. The runtime user needs write access to `config/`
-on first start, read access to the config thereafter, and read/write access to
+on first start, read access to `config/config.json` thereafter, write access to
+`config/lang/` and its English template for updates, and read/write access to
 `data/` and its files. Check the host UID/GID on Linux; Docker-created files can
 be root-owned. Restrict directories to the owner (0700) and secrets, database
 files and backups to 0600 or equivalent ACLs. Do not commit or share the token.

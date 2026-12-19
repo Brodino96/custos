@@ -4,6 +4,7 @@ import { example } from "./fixtures"
 import { Bot } from "../src/core/bot"
 import { CommandRegistry } from "../src/core/commandRegistry"
 import { openDatabase } from "../src/database/database"
+import { createTranslator } from "../src/localization"
 import Exile from "../src/modules/exile"
 import Warns from "../src/modules/warns"
 import PersistentRoles from "../src/modules/persistentRoles"
@@ -101,6 +102,29 @@ function setup() {
         snapshot: () => makeMember(new Map(held)),
     }
 }
+
+test("moderation translates service errors for warnings and exiles", async () => {
+    const { bot, state } = setup()
+    const errors = {
+        permissionDenied: "Permesso negato.", cannotModerate: "Non puoi moderare questo membro.",
+        invalidReason: "Motivo non valido.", invalidDuration: "Durata non valida.",
+        activeExile: "Esilio già attivo.", inactiveCase: "Caso non attivo.",
+    }
+    Object.defineProperty(bot, "t", { value: createTranslator("it", { errors }) })
+    const warns = new Warns(bot)
+    const exile = new Exile(bot)
+    state.moderator = false
+    await expect(warns.history(actor, target)).rejects.toThrow(errors.permissionDenied)
+    state.moderator = true
+    state.hierarchy = 0
+    await expect(exile.add(actor, target, "raid", null)).rejects.toThrow(errors.cannotModerate)
+    state.hierarchy = 1
+    await expect(warns.add(actor, target, " ", null)).rejects.toThrow(errors.invalidReason)
+    await expect(warns.add(actor, target, "spam", 0)).rejects.toThrow(errors.invalidDuration)
+    await expect(warns.remove(actor, target, 1)).rejects.toThrow(errors.inactiveCase)
+    await exile.add(actor, target, "raid", null)
+    await expect(exile.add(actor, target, "raid", null)).rejects.toThrow(errors.activeExile)
+})
 
 test("warnings have no capacity or automatic punishment and share one role until the last removal", async () => {
     const { warns, calls, held } = setup()

@@ -14,9 +14,7 @@ export type ConfigType = DeepReadonly<{
     checkInterval: number
     joinRoles: RoleFeature & { expires: boolean, duration: number }
     persistentRoles: Feature
-    switchingRoles: Feature & {
-        roles: Record<string, string[]>, duration: number, temp: { first: string, second: string }
-    }
+    whitelist: Feature
     moderation: {
         announcementChannelId?: string | null
         moderatorRoles: string[]
@@ -58,15 +56,25 @@ function flag(value: unknown, path: string, fallback = false): boolean {
     return value
 }
 
+export function isSnowflake(value: unknown): value is string {
+    return typeof value === "string" && /^[1-9]\d{16,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn
+}
+
 function snowflake(value: unknown, path: string): string {
-    if (typeof value !== "string" || !/^[1-9]\d{16,19}$/.test(value) || BigInt(value) > 0xffffffffffffffffn) {
+    if (!isSnowflake(value)) {
         invalid(path, "expected a quoted 17–20 digit Discord ID within the unsigned 64-bit range")
     }
     return value
 }
 
 export function parseConfig(input: unknown, envToken?: string): ConfigType {
-    const root = section(input, "root", Object.keys(example))
+    const root = section(input, "root", [...Object.keys(example), "switchingRoles"])
+    if ("switchingRoles" in root) {
+        const legacy = section(root.switchingRoles, "switchingRoles")
+        if (!Object.hasOwn(legacy, "enabled") || legacy.enabled !== false) {
+            invalid("switchingRoles", "obsolete; remove switchingRoles and enable whitelist by setting whitelist.enabled to true instead")
+        }
+    }
     if (root.$schema !== undefined && typeof root.$schema !== "string") invalid("$schema", "expected a string")
     const lang = root.lang === undefined ? example.lang : root.lang
     if (!isLanguageTag(lang)) invalid("lang", "expected a valid language tag of at most 35 characters, such as en or pt-BR")
@@ -99,28 +107,14 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
 
     const join = feature(root.joinRoles, "joinRoles", example.joinRoles)
     const persistent = feature(root.persistentRoles, "persistentRoles", example.persistentRoles)
-    const switching = feature(root.switchingRoles, "switchingRoles", example.switchingRoles)
-    const roles: Record<string, string[]> = {}
-    const mapping = section(switching.data.roles, "switchingRoles.roles")
-    for (const [id, destinations] of Object.entries(mapping)) {
-        const path = `switchingRoles.roles[${id}]`
-        roles[roleId(id, path)] = roleList(destinations, path)
-    }
-    if (switching.enabled && !Object.keys(roles).length) invalid("switchingRoles.roles", "add at least one mapping")
-    const temp = { first: "", second: "" }
-    if (switching.data.temp !== undefined) {
-        const pair = section(switching.data.temp, "switchingRoles.temp", ["first", "second"])
-        temp.first = roleId(pair.first, "switchingRoles.temp.first")
-        temp.second = roleId(pair.second, "switchingRoles.temp.second")
-        if (!roles[temp.first]?.includes(temp.second)) invalid("switchingRoles.temp", "pair must match switchingRoles.roles")
-    }
+    const whitelist = feature(root.whitelist, "whitelist", example.whitelist)
 
     const mod = section(root.moderation, "moderation", Object.keys(example.moderation))
     const warn = feature(mod.warn, "moderation.warn", example.moderation.warn)
     const exile = feature(mod.exile, "moderation.exile", example.moderation.exile)
     const moderators = mod.moderatorRoles
     const optionalEmpty = moderators === undefined || (Array.isArray(moderators) && !moderators.length)
-    const moderatorRoles = exile.enabled || (warn.enabled && !optionalEmpty)
+    const moderatorRoles = exile.enabled || ((warn.enabled || whitelist.enabled) && !optionalEmpty)
         ? roleList(moderators, "moderation.moderatorRoles") : []
 
     const config: ConfigType = {
@@ -128,14 +122,11 @@ export function parseConfig(input: unknown, envToken?: string): ConfigType {
         bot: { guildId, token: token.trim(), clientId },
         checkInterval: duration(root.checkInterval, "checkInterval", 2),
         persistentRoles: { enabled: persistent.enabled },
+        whitelist: { enabled: whitelist.enabled },
         joinRoles: {
             enabled: join.enabled, roles: join.enabled ? roleList(join.data.roles, "joinRoles.roles") : [],
             expires: flag(join.data.expires, "joinRoles.expires", true),
             duration: duration(join.data.duration, "joinRoles.duration", 30),
-        },
-        switchingRoles: {
-            enabled: switching.enabled, roles, temp,
-            duration: duration(switching.data.duration, "switchingRoles.duration", 30),
         },
         moderation: {
             announcementChannelId: mod.announcementChannelId == null ? null

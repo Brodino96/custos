@@ -20,6 +20,7 @@ export interface BotModule {
     shutdown?(): Hook
     reconnect?(): Hook
     handleInteraction?(interaction: Interaction): Hook
+    messageDeleted?(id: string, channelId: string): Hook
     ownsRole?(userId: string, roleId: string): boolean
     restrictsRole?(userId: string, roleId: string): boolean
     memberJoined?(member: GuildMember): Hook

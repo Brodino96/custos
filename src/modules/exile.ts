@@ -33,6 +33,9 @@ export default class Exile extends ModerationService {
 
     protected async apply(member: GuildMember) {
         const active = this.cases.hasActive(member.id)
+        // We have confirmed presence under the member lock. An absent member
+        // stays paused until the whitelist processes their next join.
+        if (!active && this.config.whitelist.enabled) this.bot.db.whitelist.resume(member.id)
         // Enforcement never adds new roles to the original restoration snapshot.
         const roles = active ? this.snapshot(member) : this.exiles.pendingRoles(member.id)
         const failures: unknown[] = []

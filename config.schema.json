@@ -40,33 +40,12 @@
                 "duration": { "$ref": "#/definitions/roleDuration" }
             }
         },
-        "switchingRoles": {
+        "whitelist": {
+            "description": "Configure applications in config/whitelist.json.",
             "type": "object",
-            "description": "Role conflicts across mappings and temporary roles require runtime checks.",
             "additionalProperties": false,
-            "properties": {
-                "enabled": { "$ref": "#/definitions/enabled" },
-                "temp": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["first", "second"],
-                    "properties": {
-                        "first": { "$ref": "#/definitions/snowflake" },
-                        "second": { "$ref": "#/definitions/snowflake" }
-                    }
-                },
-                "roles": {
-                    "type": "object",
-                    "propertyNames": { "$ref": "#/definitions/snowflake" },
-                    "additionalProperties": { "$ref": "#/definitions/roles" }
-                },
-                "duration": { "$ref": "#/definitions/roleDuration" }
-            },
-            "if": { "$ref": "#/definitions/isEnabled" },
-            "then": {
-                "required": ["roles"],
-                "properties": { "roles": { "minProperties": 1, "additionalProperties": { "minItems": 1 } } }
-            }
+            "default": { "enabled": false },
+            "properties": { "enabled": { "$ref": "#/definitions/enabled" } }
         },
         "persistentRoles": {
             "type": "object",
@@ -99,7 +78,7 @@
                 },
                 "exile": {
                     "type": "object",
-                    "description": "Assign the Exiled marker during active exiles and suspend restricted roles. Restrictions may include join and switching roles, but not moderator roles, Warned, Exiled or @everyone.",
+                    "description": "Assign the Exiled marker during active exiles and suspend restricted roles. Restrictions may include join roles, but not moderator roles, Warned, Exiled or @everyone.",
                     "additionalProperties": false,
                     "if": { "$ref": "#/definitions/isEnabled" },
                     "then": {

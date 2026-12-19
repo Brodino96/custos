@@ -212,6 +212,26 @@ test("failed marker changes retry independently of restricted role changes", asy
     expect(db.exiles.isPending(target)).toBe(false)
 })
 
+test("role-neutral exile still pauses probation, resuming only once the member returns", async () => {
+    const { bot, config, held, state, member } = setup()
+    config.whitelist.enabled = true
+    const { roleId, ...settings } = config.moderation.exile
+    const instance = new Bot({ ...config, moderation: { ...config.moderation, exile: settings } }, db, bot.client)
+    Object.defineProperty(instance, "guild", { value: member.guild })
+    const exile = new Exile(instance)
+    held.delete(original)
+    db.whitelist.enroll(target, Date.now() + 120000)
+    db.whitelist.synced(target)
+    const { row } = await exile.add(actor, target, "temporary", 10000)
+    expect(db.whitelist.membership(target)).toMatchObject({ pausedAt: row.created_at, pending: true })
+    state.absent = true
+    await exile.checkRoles(row.expires_at!)
+    expect(db.whitelist.membership(target)?.pausedAt).toBe(row.created_at)
+    state.absent = false
+    await exile.memberJoined(member)
+    expect(db.whitelist.membership(target)?.pausedAt).toBeNull()
+})
+
 test("duplicate exile and stale readmission cannot replace or close the current case", async () => {
     const { exile, held } = setup()
     const first = await exile.add(actor, target, "first", null)

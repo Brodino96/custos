@@ -1,15 +1,12 @@
 import type { GuildMember, PartialGuildMember } from "discord.js"
 import { BotModule } from "../core/module"
 import type { ScheduledTask } from "../core/scheduler"
-import type { RoleTimer, RoleTimersRepository } from "../database/repositories/joinRoles"
+import type { RoleTimer } from "../database/repositories/joinRoles"
 import Logger from "../utils/logger"
 
-export abstract class TimedRoles extends BotModule {
-    protected abstract readonly timers: RoleTimersRepository
-    protected abstract readonly taskName: string
-    protected abstract applyTimer(member: GuildMember, timer: RoleTimer): Promise<boolean>
-    protected rolesAdded?(before: GuildMember | PartialGuildMember, after: GuildMember): void
-    protected abstract get sources(): Iterable<string>
+export default class JoinRoles extends BotModule {
+    private readonly taskName = "joinRoles.checkRoles"
+    private readonly timers = this.bot.db.joinRoles
 
     get tasks(): ScheduledTask[] {
         return [{
@@ -27,14 +24,13 @@ export abstract class TimedRoles extends BotModule {
                 // Temporary removal by moderation is not a new assignment on restoration.
                 if (!after.roles.cache.has(id) && !this.bot.restrictsRole(after.id, id)) this.timers.cancel(after.id, id)
             }
-            this.rolesAdded?.(before, after)
         })
     }
 
     async memberLeft(member: GuildMember | PartialGuildMember): Promise<void> {
         if (member.guild.id !== this.config.bot.guildId) return
         await this.bot.withMember(member.id, async () => {
-            for (const id of this.sources) {
+            for (const id of this.config.joinRoles.roles) {
                 if (!this.bot.restrictsRole(member.id, id)) this.timers.cancel(member.id, id)
             }
         })
@@ -50,28 +46,17 @@ export abstract class TimedRoles extends BotModule {
         }
     }
 
-    // Called inside withMember by both the scheduler and /updaterole.
-    protected async processTimer(timer: RoleTimer, now: number): Promise<boolean> {
-        if (timer.dueAt > now || !this.timers.isCurrent(timer)) return false
-        if (this.bot.restrictsRole(timer.userId, timer.roleId)) return false
+    private async processTimer(timer: RoleTimer, now: number): Promise<void> {
+        if (timer.dueAt > now || !this.timers.isCurrent(timer)) return
+        if (this.bot.restrictsRole(timer.userId, timer.roleId)) return
         const member = await this.bot.guild.members.fetch({ user: timer.userId, force: true })
-        if (!member || !this.timers.isCurrent(timer)) return false
-        // A confirmed missing source cancels the job without granting replacements.
-        const present = member.roles.cache.has(timer.roleId)
-        if (present && !await this.applyTimer(member, timer)) return false
+        if (!member || !this.timers.isCurrent(timer)) return
+        if (member.roles.cache.has(timer.roleId)) await member.roles.remove(timer.roleId)
         this.timers.complete(timer)
-        return present
     }
-}
-
-export default class JoinRoles extends TimedRoles {
-    protected readonly taskName = "joinRoles.checkRoles"
-    protected readonly timers = this.bot.db.joinRoles
-
-    protected get sources() { return this.config.joinRoles.roles }
 
     ownsRole(_userId: string, roleId: string): boolean {
-        return this.sources.includes(roleId)
+        return this.config.joinRoles.roles.includes(roleId)
     }
 
     async memberJoined(member: GuildMember): Promise<void> {
@@ -93,10 +78,5 @@ export default class JoinRoles extends TimedRoles {
                 Logger.error(`joinRoles: assigning ${id} to ${member.id}: ${error}`)
             }
         }
-    }
-
-    protected async applyTimer(member: GuildMember, timer: RoleTimer): Promise<boolean> {
-        await member.roles.remove(timer.roleId)
-        return true
     }
 }

@@ -5,8 +5,8 @@ import { migrate } from "./migrations"
 import { ExilesRepository } from "./repositories/exiles"
 import { JoinRolesRepository } from "./repositories/joinRoles"
 import { PersistentRolesRepository } from "./repositories/persistentRoles"
-import { SwitchingRolesRepository } from "./repositories/switchingRoles"
 import { WarningsRepository } from "./repositories/warnings"
+import { WhitelistRepository } from "./repositories/whitelist"
 
 export function openDatabase(guildId: string, path = "./data/custos.sqlite") {
     if (!guildId?.trim()) throw new Error("A guild ID is required")
@@ -17,9 +17,9 @@ export function openDatabase(guildId: string, path = "./data/custos.sqlite") {
         migrate(db, guildId)
         return {
             warnings: new WarningsRepository(db),
+            whitelist: new WhitelistRepository(db),
             exiles: new ExilesRepository(db),
             joinRoles: new JoinRolesRepository(db),
-            switchingRoles: new SwitchingRolesRepository(db),
             persistentRoles: new PersistentRolesRepository(db),
             close: () => db.close(true),
         }

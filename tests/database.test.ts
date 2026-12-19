@@ -7,6 +7,8 @@ import example from "../config.example.json"
 import { openDatabase } from "../src/database/database"
 import { migrate } from "../src/database/migrations"
 import initial from "../src/database/migrations/001_initial"
+import cases from "../src/database/migrations/002_cases"
+import whitelist from "../src/database/migrations/003_whitelist"
 import { ExilesRepository } from "../src/database/repositories/exiles"
 import { WarningsRepository } from "../src/database/repositories/warnings"
 import { PersistentRolesRepository } from "../src/database/repositories/persistentRoles"
@@ -38,7 +40,7 @@ test("v1 upgrade rolls back on guild mismatch and preserves deadlines without gr
     expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 1 })
     expect(db.query("SELECT name, sql FROM sqlite_master ORDER BY name").all()).toEqual(schema)
     migrate(db, "guild")
-    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 })
     expect(new PersistentRolesRepository(db).list("u")).toEqual(["kept"])
     const exiles = new ExilesRepository(db)
     expect(exiles.list("u")[1]).toMatchObject({ id: 43, ended_at: 1, ended_by: "other", end_reason: "removed" })
@@ -69,6 +71,53 @@ test("v1 upgrade rolls back on guild mismatch and preserves deadlines without gr
     expect(exiles.roles(43)).toEqual([])
     expect(exiles.pendingRoles("u")).toEqual([])
     expect(db.query("SELECT previous_roles FROM exiles WHERE id = 42").get()).toEqual({ previous_roles: '["admin"]' })
+})
+
+test("v2 upgrade preserves case sync, role snapshots and both legacy timers", () => {
+    using db = new Database(":memory:")
+    db.run(initial)
+    db.run(cases)
+    db.run(`
+        PRAGMA user_version = 2;
+        INSERT INTO metadata VALUES ('guild_id', 'guild');
+        INSERT INTO join_roles VALUES ('u', 'join', 1, 20);
+        INSERT INTO switching_roles VALUES ('u', 'switch', 2, 30);
+    `)
+    const exiles = new ExilesRepository(db)
+    const exile = exiles.add("u", "mod", "reason", null, ["held"], 10)!
+    expect(() => migrate(db, "other")).toThrow("guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+    migrate(db, "guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 })
+    expect(exiles.getActive("u")).toEqual(exile)
+    expect(exiles.roles(exile.id)).toEqual(["held"])
+    expect(exiles.pendingUsers()).toEqual(["u"])
+    expect(db.query("SELECT * FROM join_roles").values()).toEqual([["u", "join", 1, 20]])
+    expect(db.query("SELECT * FROM whitelist_legacy_deadlines").values()).toEqual([["u", "switch", 2, 30]])
+    expect(db.query("SELECT * FROM whitelist_memberships").all()).toEqual([])
+})
+
+test("v3 upgrade preserves all deadline columns and existing memberships without granting new ones", () => {
+    using db = new Database(":memory:")
+    db.run(initial)
+    db.run(cases)
+    db.run(whitelist)
+    db.run(`
+        PRAGMA user_version = 3;
+        INSERT INTO metadata VALUES ('guild_id', 'guild');
+        INSERT INTO switching_roles VALUES ('u', 'trial', 1, 20), ('u', 'other', 2, 30), ('v', 'trial', 0, 0);
+        INSERT INTO whitelist_memberships VALUES ('v', 50, 10, 1);
+    `)
+    const rows = db.query("SELECT * FROM switching_roles ORDER BY user_id, role_id").all()
+    expect(() => migrate(db, "wrong")).toThrow("guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 })
+    expect(db.query("SELECT * FROM switching_roles ORDER BY user_id, role_id").all()).toEqual(rows)
+    migrate(db, "guild")
+    migrate(db, "guild")
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 })
+    expect(db.query("SELECT name FROM sqlite_master WHERE name IN ('switching_roles', 'switching_roles_due')").all()).toEqual([])
+    expect(db.query("SELECT * FROM whitelist_legacy_deadlines ORDER BY user_id, role_id").all()).toEqual(rows)
+    expect(db.query("SELECT * FROM whitelist_memberships").values()).toEqual([["v", 50, 10, 1]])
 })
 
 test("missing owner is not silently replaced", () => {
@@ -114,7 +163,7 @@ test("disk startup, WAL snapshot recovery, guild isolation and restart", () => {
             first.exiles.end(id, exile.id, "actor")
             using connection = new Database(path)
             expect(connection.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" })
-            expect(connection.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
+            expect(connection.query("PRAGMA user_version").get()).toEqual({ user_version: 4 })
             connection.query("VACUUM INTO ?").run(backup)
             first.warnings.end(id, warning.id, "actor")
             first.warnings.synced(id)
@@ -217,6 +266,15 @@ for (const entry of ["src/main.ts", "dist/main.js"]) {
             }
             settings.bot.guildId = "123456789012345678"
             settings.bot.token = "not-a-real-token"
+            writeFileSync(config, JSON.stringify({ ...settings, whitelist: { enabled: true } }))
+            const setup = run()
+            expect(setup.exitCode).toBe(1)
+            expect(setup.stderr.toString()).toContain("whitelist.json")
+            const whitelistFile = join(cwd, "config", "whitelist.json")
+            const wl = JSON.parse(readFileSync(whitelistFile, "utf8"))
+            expect(wl.form.fields).toHaveLength(5)
+            expect(wl.form.fields[2].options).toContain("Guerriero")
+            expect(run().stderr.toString()).toContain("replace the example ID")
             settings.lang = "it"
             const italian = join(cwd, "config", "lang", "it.json")
             const partial = JSON.stringify({ common: { cancel: "Annulla" } })

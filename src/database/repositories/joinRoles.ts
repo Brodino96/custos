@@ -7,8 +7,7 @@ export interface RoleTimer {
     dueAt: number
 }
 
-// Only the two fixed schema identifiers vary; all event data is bound.
-export abstract class RoleTimersRepository {
+export class JoinRolesRepository {
     private readonly insert
     private readonly selectDue
     private readonly selectOne
@@ -16,20 +15,19 @@ export abstract class RoleTimersRepository {
     private readonly deleteCurrent
     private readonly deleteUser
 
-    protected constructor(db: Database, table: "join_roles" | "switching_roles") {
-        const deadline = table === "join_roles" ? "expires_at" : "switch_at"
+    constructor(db: Database) {
         const select = `SELECT user_id AS userId, role_id AS roleId, assigned_at AS assignedAt,
-            ${deadline} AS dueAt FROM ${table}`
+            expires_at AS dueAt FROM join_roles`
         this.insert = db.query<void, [string, string, number, number]>(`
-            INSERT INTO ${table} (user_id, role_id, assigned_at, ${deadline}) VALUES (?, ?, ?, ?)
+            INSERT INTO join_roles (user_id, role_id, assigned_at, expires_at) VALUES (?, ?, ?, ?)
             ON CONFLICT(user_id, role_id) DO NOTHING`)
         this.selectDue = db.query<RoleTimer, [number]>(`${select}
-            WHERE ${deadline} <= ? ORDER BY ${deadline}, user_id, role_id`)
+            WHERE expires_at <= ? ORDER BY expires_at, user_id, role_id`)
         this.selectOne = db.query<RoleTimer, [string, string]>(`${select} WHERE user_id = ? AND role_id = ?`)
-        this.deleteOne = db.query<void, [string, string]>(`DELETE FROM ${table} WHERE user_id = ? AND role_id = ?`)
+        this.deleteOne = db.query<void, [string, string]>(`DELETE FROM join_roles WHERE user_id = ? AND role_id = ?`)
         this.deleteCurrent = db.query<void, [string, string, number, number]>(`
-            DELETE FROM ${table} WHERE user_id = ? AND role_id = ? AND assigned_at = ? AND ${deadline} = ?`)
-        this.deleteUser = db.query<void, [string]>(`DELETE FROM ${table} WHERE user_id = ?`)
+            DELETE FROM join_roles WHERE user_id = ? AND role_id = ? AND assigned_at = ? AND expires_at = ?`)
+        this.deleteUser = db.query<void, [string]>(`DELETE FROM join_roles WHERE user_id = ?`)
     }
 
     schedule(userId: string, roleId: string, assignedAt: number, dueAt: number): boolean {
@@ -60,11 +58,5 @@ export abstract class RoleTimersRepository {
     complete(timer: RoleTimer): void {
         // A loss and re-grant while Discord was responding may have started a new timer.
         this.deleteCurrent.run(timer.userId, timer.roleId, timer.assignedAt, timer.dueAt)
-    }
-}
-
-export class JoinRolesRepository extends RoleTimersRepository {
-    constructor(db: Database) {
-        super(db, "join_roles")
     }
 }

@@ -6,7 +6,6 @@ import { Bot } from "../src/core/bot"
 import { BotModule } from "../src/core/module"
 import { openDatabase } from "../src/database/database"
 import PersistentRoles from "../src/modules/persistentRoles"
-import SwitchingRoles from "../src/modules/switchingRoles"
 
 function setup(config = example) {
     const log: string[] = []
@@ -86,24 +85,24 @@ test("only guild components and modals reach hooks; reconnects and member work d
     expect(log.slice(-3)).toEqual(["disposed", "destroy", "close"])
 })
 
-test("departure snapshots see live timer owners before cleanup even if registered last", async () => {
+test("departure snapshots see live role owners before cleanup even if registered last", async () => {
     const config = structuredClone(example)
     config.persistentRoles.enabled = true
     const { bot, client, guild } = setup(config)
-    const first = "source"
-    const second = "destination"
-    Object.assign(config.switchingRoles.roles, { [first]: [second] })
-    bot.addModule(SwitchingRoles)
-    bot.addModule(PersistentRoles)
     const left = Promise.withResolvers<void>()
-    bot.addModule(class extends BotModule { memberLeft() { left.resolve() } })
+    bot.addModule(class extends BotModule {
+        private active = true
+        ownsRole(user: string, role: string) { return this.active && user === "u" && role === "owned" }
+        memberLeft() { this.active = false; left.resolve() }
+    })
+    bot.addModule(PersistentRoles)
     await bot.init()
-    bot.db.switchingRoles.schedule("u", first, 1, Number.MAX_SAFE_INTEGER)
-    const cache = new Map([first, second].map(id => [id, { id, managed: false }]))
+    expect(bot.ownsRole("u", "owned")).toBe(true)
+    const cache = new Map(["owned", "keep"].map(id => [id, { id, managed: false }]))
     client.emit(Events.GuildMemberRemove, { id: "u", guild, roles: { cache } })
     await left.promise
-    expect(bot.db.persistentRoles.list("u")).toEqual([second])
-    expect(bot.db.switchingRoles.get("u", first)).toBeNull()
+    expect(bot.db.persistentRoles.list("u")).toEqual(["keep"])
+    expect(bot.ownsRole("u", "owned")).toBe(false)
     await bot.shutdown()
 })
 

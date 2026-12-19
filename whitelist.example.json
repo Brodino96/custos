@@ -1,0 +1,58 @@
+{
+    "$schema": "./whitelist.schema.json",
+    "probationRoleId": "100000000000000002",
+    "fullRoleId": "100000000000000003",
+    "probationDuration": "30d",
+    "reapplyCooldown": "24h",
+    "applicationChannelId": "100000000000000004",
+    "reviewChannelId": "100000000000000005",
+    "panel": {
+        "title": "Whitelist del server Minecraft RP",
+        "description": "Vuoi entrare nel nostro mondo fantasy? Compila il modulo e presenta il tuo personaggio allo staff."
+    },
+    "form": {
+        "title": "Candidatura alla whitelist",
+        "fields": [
+            {
+                "id": "nome_mc",
+                "type": "text",
+                "label": "Nome MC",
+                "description": "Qual è il tuo nickname su Minecraft?",
+                "required": true,
+                "maxLength": 100
+            },
+            {
+                "id": "nome_rp",
+                "type": "text",
+                "label": "Nome RP",
+                "description": "Come si chiama il tuo personaggio?",
+                "required": true,
+                "maxLength": 100
+            },
+            {
+                "id": "classe",
+                "type": "select",
+                "label": "Classe",
+                "description": "Scegli la classe del tuo personaggio.",
+                "required": true,
+                "options": ["Cuoco", "Fattore", "Alchimista", "Fabbro", "Raccoglitore", "Guerriero", "Ombra", "Cacciatore", "Bardo"]
+            },
+            {
+                "id": "razza",
+                "type": "text",
+                "label": "Razza",
+                "description": "A quale razza fantasy appartiene il tuo personaggio? Ad esempio: elfo, umano o nano.",
+                "required": true,
+                "maxLength": 100
+            },
+            {
+                "id": "esperienza_rp",
+                "type": "paragraph",
+                "label": "Esperienza roleplay",
+                "description": "Raccontaci la tua esperienza con il roleplay. Se è la prima volta, cosa ti incuriosisce?",
+                "required": true,
+                "maxLength": 800
+            }
+        ]
+    }
+}

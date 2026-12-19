@@ -63,21 +63,16 @@ disabled removes this application's guild commands during synchronization.
 | --- | --- | --- |
 | `checkInterval` | `2h` | hours |
 | `joinRoles.duration` | `30d` | days |
-| `switchingRoles.duration` | `30d` | days |
 
 Use a positive number or a single duration such as `"30s"`, `"15m"`, `"1.5h"`,
 `"30d"` or `"2w"`. Durations must be at least 1 ms. The polling interval is
-limited to 2,147,483,647 ms (about 24.85 days). Join and switch timers run on
+limited to 2,147,483,647 ms (about 24.85 days). Join role timers run on
 the next check, not necessarily at the exact deadline. `joinRoles.expires`
 defaults to true. Moderation checks its own case deadlines every second.
 
 **When upgrading:** unknown keys, invalid IDs, duplicate roles, conflicting
-assignments and cyclic switches now stop startup. Check the reported field.
-Enabled join roles require a nonempty role list. A join role can start a switch
-chain but cannot be a destination.
-`switchingRoles.roles` maps source IDs to nonempty destination lists. Omit
-`switchingRoles.temp` to disable `/updaterole` while keeping scheduled switches.
-If provided, `first` and `second` must match a configured mapping.
+assignments now stop startup. Check the reported field. Enabled join roles
+require a nonempty role list. Whitelist manages its own promotion schedule.
 
 Custos validates local settings before opening SQLite. After login it checks
 referenced roles before initializing modules or synchronizing commands. Roles
@@ -91,9 +86,8 @@ in the role hierarchy (the guild owner bypasses the actor hierarchy check).
 
 Use a dedicated Discord application. Custos synchronizes **all of this application's
 guild commands** on startup, removing commands not declared by enabled modules.
-Global commands are not changed. `/updaterole` checks the configured
-`switchingRoles.temp` pair against `switchingRoles.roles` and requires a due
-SQLite timer. It never infers eligibility from missing audit history.
+Global commands are not changed. Members can check promotion dates privately
+with `/whitelist status` when Whitelist is enabled.
 
 ### Language and translations
 
@@ -150,7 +144,7 @@ Warnings accept configured moderators or Discord administrators. Exiles require
 a configured moderator role, even for admins. Without exile, an empty moderator
 list gives admin-only warnings. Both markers and moderator roles must be
 distinct from automation and restricted roles. Exile may restrict join and
-switching roles. `restrictedRoles` must be nonempty when exile is enabled.
+whitelist roles. `restrictedRoles` must be nonempty when exile is enabled.
 
 | Command | Action |
 | --- | --- |
@@ -208,6 +202,83 @@ exiles and obsolete numbered warning roles manually. Old `previous_roles`
 snapshots may include unrelated or privileged roles and are never automatically
 granted. Open legacy exiles enforce the new restrictions but have no automatic
 restoration snapshot. Previously deleted warnings cannot be recovered.
+
+### Whitelist applications and promotion
+
+Whitelist replaces Switching Roles. Back up the SQLite file and configuration
+before upgrading. Remove the old `switchingRoles` section from `config/config.json`.
+An explicitly disabled legacy section is ignored; an enabled one stops startup
+with migration instructions. The v3 migration adds applications and membership;
+v4 preserves old deadlines for verified import. Guild command synchronization
+removes `/updaterole` on the next successful startup.
+
+1. Create two different **text channels**. Members need View Channel and Read
+   Message History in the application channel, not Send Messages. Manage the
+   review channel's visibility in Discord. Custos does not inspect channel
+   permissions or overrides. **Anyone who can see the dashboard can read the
+   application answers**, but only authorized moderators can use its controls.
+2. In both channels give Custos View Channel, Read Message History, Send Messages
+   and Embed Links. Pin Messages is optional. Grant Manage Roles and place Custos
+   above both whitelist tiers. The module uses Guild Messages to notice deleted
+   panels; it does **not** request Message Content.
+3. In `config/config.json` set `"whitelist": { "enabled": true }`. Do not
+   include either whitelist tier in `joinRoles` or as a staff/moderator role.
+4. Run Custos once. It creates `config/whitelist.json` and exits for setup. Set
+   `probationRoleId` (New Player), `fullRoleId` (Player),
+   `applicationChannelId` and `reviewChannelId` to your Discord IDs, then restart.
+   The [example](whitelist.example.json) and [schema](whitelist.schema.json)
+   document the other options. Keep role IDs stable across restarts.
+
+Whitelist reviewers default to `moderation.moderatorRoles` in `config/config.json`,
+even when Warn and Exile are disabled. Remove `staffRoles` from an existing
+`config/whitelist.json` to inherit that list. To restrict review to fewer
+moderators, use a nonempty subset of those same role IDs in `staffRoles`.
+Channel access alone does not authorize dashboard actions.
+
+The public panel offers **Apply** and **Check status**. Players privately preview
+their answers and confirm before submission. They can reopen a pending form,
+edit it and confirm a new revision without losing their place. Draft controls
+expire after ten minutes or a restart; confirmed answers are stored in SQLite.
+`/whitelist status` shows only the invoking player's application, denial reason,
+cooldown or membership and promotion date. There is no dependency on DMs.
+
+**Staff workflow:** `/whitelist review` links staff to a single shared message
+in the private channel. The oldest unresolved submission is always first. Click
+the member mention to open their native Discord profile. The review shows their
+username, avatar, account creation and guild join dates, answers, revision and
+queue size. **Approve** grants probation immediately; **Deny** asks for a reason
+shown privately to the applicant. The panel advances automatically. There is no
+claim or skip button. If the member edits or another reviewer decides first,
+old controls cannot apply the previous decision to a different revision or user.
+Staff cannot review themselves. An absent or exiled applicant cannot be approved:
+wait for their return or deny with a reason. Use Refresh for a stale display.
+The bot checks message ownership and destinations on refresh and
+recreates deleted panels. Configure permissions before enabling; never make the
+review channel public, even temporarily. Keep backups private: application
+revisions and reviewer decisions are retained. Staff channel logs omit answers.
+
+**Customize the content:** `panel` and `form` in `config/whitelist.json` use
+Italian by default. General controls and status text use the selected `lang`.
+Define 1–5 fields, each with a unique stable `id`, `label`, `type` and `required`.
+Use `text` or `paragraph` with `maxLength` up to 800, or `select` with 1–25
+unique `options`. A field can include a `description`. The Minecraft name and
+class are informational only: no Minecraft lookup, nickname changes, class roles
+or game-server changes. `reapplyCooldown` defaults to `"24h"`; set it to `0`
+to allow immediate reapplication. A new application starts at the back.
+
+**Role management:** `probationDuration` defaults to `"30d"`. Both roles are
+owned by Whitelist, independently of Persistent Roles. Removing a tracked tier
+manually does not revoke membership: Custos restores it. Existing tier holders
+are recognized when observed, so restrict who can grant those roles. Matching
+Switching Roles timers keep their deadlines after ownership or a legitimate
+exile suspension is verified. A timer alone is not proof of access. Existing
+probation holders without a verified timer start a fresh period when recognized.
+The module does not request a full guild member list. Probation pauses during
+observed absence and exile. To suspend access while exiled, include both tiers
+in `moderation.exile.restrictedRoles`. Warnings do not delay promotion. Every
+15 seconds Custos checks for due promotions and pending role changes; it grants
+the full role before removing probation. Discord failures do not reverse a saved
+approval. Correct permissions and let Custos retry rather than approving twice.
 
 ### Module lifecycle
 

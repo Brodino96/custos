@@ -1,10 +1,11 @@
 import type { Guild } from "discord.js"
 import type { ConfigType } from "./config"
+import type { WhitelistConfig } from "./whitelistConfig"
 
-type RoleUse = "moderator" | "marker" | "exile" | "join" | "source" | "target"
+type RoleUse = "moderator" | "marker" | "exile" | "join"
 type Reference = { id: string, field: string, use: RoleUse }
 
-function references({ moderation, joinRoles, switchingRoles }: ConfigType): Reference[] {
+function references({ moderation, joinRoles }: ConfigType): Reference[] {
     const refs: Reference[] = []
     function add(use: RoleUse, field: string, ids: readonly string[]) {
         ids.forEach((id, index) => refs.push({ id, field: `${field}[${index}]`, use }))
@@ -18,35 +19,9 @@ function references({ moderation, joinRoles, switchingRoles }: ConfigType): Refe
         if (enabled && roleId) refs.push({ id: roleId, field: `moderation.${kind}.roleId`, use: "marker" })
     }
     if (joinRoles.enabled) add("join", "joinRoles.roles", joinRoles.roles)
-    if (switchingRoles.enabled) {
-        // The parser guarantees that any temp pair is already an edge here.
-        for (const [id, targets] of Object.entries(switchingRoles.roles)) {
-            const field = `switchingRoles.roles[${id}]`
-            refs.push({ id, field, use: "source" })
-            add("target", field, targets)
-        }
-    }
     // Check restrictions last so they cannot hide conflicts between grants.
     if (moderation.exile.enabled) add("exile", "moderation.exile.restrictedRoles", moderation.exile.restrictedRoles)
     return refs
-}
-
-function checkCycles(graph: Readonly<Record<string, readonly string[]>>): void {
-    const done = new Set<string>()
-    const path = new Set<string>()
-    function visit(id: string) {
-        if (done.has(id)) return
-        if (path.has(id)) {
-            const ids = [...path]
-            const cycle = ids.slice(ids.indexOf(id)).join(" -> ")
-            throw new Error(`switchingRoles.roles: break the cycle ${cycle} -> ${id}`)
-        }
-        path.add(id)
-        for (const target of graph[id] ?? []) visit(target)
-        path.delete(id)
-        done.add(id)
-    }
-    for (const id of Object.keys(graph)) visit(id)
 }
 
 export function validateRoleAssignments(config: ConfigType): void {
@@ -58,13 +33,27 @@ export function validateRoleAssignments(config: ConfigType): void {
             seen.set(ref.id, ref)
             continue
         }
-        // A join grant or a previous switch can start a timer. Multiple paths may converge.
-        if (ref.use === "source" && (previous.use === "join" || previous.use === "target")) continue
-        if (ref.use === "target" && (previous.use === "source" || previous.use === "target")) continue
-        if (ref.use === "exile" && ["join", "source", "target"].includes(previous.use)) continue
+        if (ref.use === "exile" && previous.use === "join") continue
         throw new Error(`${ref.field} conflicts with ${previous.field}: use different roles instead of ${ref.id}`)
     }
-    if (config.switchingRoles.enabled) checkCycles(config.switchingRoles.roles)
+}
+
+export function validateWhitelistRoles(config: ConfigType, whitelist: WhitelistConfig): void {
+    const reserved = new Map<string, string>()
+    function claim(id: string, field: string) {
+        if (id === config.bot.guildId) throw new Error(`whitelist.json: ${field}: @everyone is not allowed`)
+        const conflict = reserved.get(id)
+        if (conflict) throw new Error(`whitelist.json: ${field} conflicts with ${conflict}: choose a different role`)
+        reserved.set(id, field)
+    }
+    // Exile may suspend either grant. Moderators may review applications but cannot be grants.
+    for (const { id, field, use } of references(config)) {
+        if (use !== "exile" && use !== "moderator") reserved.set(id, field)
+    }
+    whitelist.staffRoles.forEach((id, i) => claim(id, `staffRoles[${i}]`))
+    config.moderation.moderatorRoles.forEach((id, i) => reserved.set(id, `moderation.moderatorRoles[${i}]`))
+    claim(whitelist.probationRoleId, "probationRoleId")
+    claim(whitelist.fullRoleId, "fullRoleId")
 }
 
 export async function validateGuildRoles(config: ConfigType, guild: Guild): Promise<void> {

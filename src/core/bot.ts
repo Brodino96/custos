@@ -1,4 +1,4 @@
-import { Client, Events, type Guild, type GuildMember, type Interaction, type PartialGuildMember } from "discord.js"
+import { Client, Events, Partials, type Guild, type GuildMember, type Interaction, type PartialGuildMember, type Message, type PartialMessage } from "discord.js"
 import type { CustosDatabase } from "../database/database"
 import { english, type Translate } from "../localization"
 import type { ConfigType } from "../utils/config"
@@ -24,7 +24,10 @@ export class Bot {
     constructor(
         readonly config: ConfigType,
         readonly db: CustosDatabase,
-        readonly client = new Client({ intents: ["Guilds", "GuildMembers"] }),
+        readonly client = new Client({
+            intents: config.whitelist.enabled ? ["Guilds", "GuildMembers", "GuildMessages"] : ["Guilds", "GuildMembers"],
+            partials: config.whitelist.enabled ? [Partials.Message] : [],
+        }),
         readonly t: Translate = english,
     ) {
         this.commands = new CommandRegistry(t)
@@ -36,9 +39,9 @@ export class Bot {
         return this.server
     }
 
-    addModule(Module: new (bot: Bot, config: ConfigType) => BotModule) {
+    addModule<Options extends unknown[]>(Module: new (bot: Bot, ...options: Options) => BotModule, ...options: Options) {
         if (this.startup || this.stopping) throw new Error("Register modules before starting Custos")
-        this.modules.push(new Module(this, this.config))
+        this.modules.push(new Module(this, ...options))
     }
 
     ownsRole(userId: string, roleId: string): boolean {
@@ -89,6 +92,7 @@ export class Bot {
         this.client.on(Events.GuildMemberUpdate, this.updated)
         this.client.on(Events.GuildMemberAvailable, this.available)
         this.client.on(Events.InteractionCreate, this.interaction)
+        this.client.on(Events.MessageDelete, this.deleted)
         this.client.on(Events.ShardResume, this.reconnect)
         this.client.on(Events.ShardReady, this.reconnect)
         this.scheduler.start()
@@ -118,6 +122,8 @@ export class Bot {
         })
     private readonly reconnect = () =>
         this.track(this.config.bot.guildId, () => this.dispatch(module => module.reconnect?.()))
+    private readonly deleted = (message: Message | PartialMessage) =>
+        this.track(message.guildId, () => this.dispatch(module => module.messageDeleted?.(message.id, message.channelId)))
 
     private track(guildId: string | null, work: () => Promise<void>) {
         if (this.stopping || guildId !== this.config.bot.guildId) return
@@ -146,6 +152,7 @@ export class Bot {
         this.client.off(Events.GuildMemberUpdate, this.updated)
         this.client.off(Events.GuildMemberAvailable, this.available)
         this.client.off(Events.InteractionCreate, this.interaction)
+        this.client.off(Events.MessageDelete, this.deleted)
         this.client.off(Events.ShardResume, this.reconnect)
         this.client.off(Events.ShardReady, this.reconnect)
         // Startup errors are reported by the caller. Dispose even partially initialized modules.

@@ -4,12 +4,14 @@ import { loadLanguage } from "./localization"
 import Exile from "./modules/exile"
 import JoinRoles from "./modules/joinRoles"
 import PersistentRoles from "./modules/persistentRoles"
-import SwitchingRoles from "./modules/switchingRoles"
 import Warns from "./modules/warns"
+import Whitelist from "./modules/whitelist"
 import loadConfig from "./utils/config"
+import { loadWhitelistConfig } from "./utils/whitelistConfig"
 
 const config = loadConfig()
 const t = loadLanguage(config.lang)
+const whitelist = config.whitelist.enabled ? loadWhitelistConfig(config) : undefined
 const db = openDatabase(config.bot.guildId)
 const bot = new Bot(config, db, undefined, t)
 
@@ -29,7 +31,7 @@ try {
 	if (config.moderation.exile.enabled) bot.addModule(Exile)
 	if (config.joinRoles.enabled) bot.addModule(JoinRoles)
 	if (config.moderation.warn.enabled) bot.addModule(Warns)
-	if (config.switchingRoles.enabled) bot.addModule(SwitchingRoles)
+	if (whitelist) bot.addModule(Whitelist, whitelist)
 	if (config.persistentRoles.enabled) bot.addModule(PersistentRoles)
 	await bot.init()
 } catch (error) {

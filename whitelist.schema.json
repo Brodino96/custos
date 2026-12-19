@@ -1,0 +1,79 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Custos whitelist",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["probationRoleId", "fullRoleId", "probationDuration", "reapplyCooldown", "applicationChannelId", "reviewChannelId", "panel", "form"],
+    "properties": {
+        "$schema": { "type": "string" },
+        "staffRoles": {
+            "description": "Optional subset of moderation.moderatorRoles. Omit to allow all configured moderator roles to use the dashboard.",
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": { "$ref": "#/definitions/snowflake" }
+        },
+        "probationRoleId": { "$ref": "#/definitions/snowflake" },
+        "fullRoleId": { "$ref": "#/definitions/snowflake" },
+        "probationDuration": {
+            "type": "string", "default": "30d",
+            "pattern": "^(?=[0.]*[1-9])[0-9]+(?:\\.[0-9]+)?[smhdw](?![\\s\\S])"
+        },
+        "reapplyCooldown": {
+            "default": "24h",
+            "anyOf": [
+                { "const": 0 },
+                { "type": "string", "pattern": "^(?:0|[0-9]+(?:\\.[0-9]+)?[smhdw])(?![\\s\\S])" }
+            ]
+        },
+        "applicationChannelId": { "$ref": "#/definitions/snowflake" },
+        "reviewChannelId": { "$ref": "#/definitions/snowflake" },
+        "panel": {
+            "type": "object", "additionalProperties": false,
+            "required": ["title", "description"],
+            "properties": {
+                "title": { "type": "string", "pattern": "\\S", "maxLength": 256 },
+                "description": { "type": "string", "pattern": "\\S", "maxLength": 4096 }
+            }
+        },
+        "form": {
+            "type": "object", "additionalProperties": false,
+            "required": ["title", "fields"],
+            "properties": {
+                "title": { "$ref": "#/definitions/label" },
+                "fields": {
+                    "type": "array", "minItems": 1, "maxItems": 5,
+                    "items": { "$ref": "#/definitions/field" }
+                }
+            }
+        }
+    },
+    "definitions": {
+        "snowflake": {
+            "description": "Replace example IDs. Range, channel uniqueness and role conflicts are checked at startup.",
+            "type": "string", "pattern": "^[1-9][0-9]{16,19}(?![\\s\\S])"
+        },
+        "label": { "type": "string", "pattern": "\\S", "maxLength": 45 },
+        "shortText": { "type": "string", "pattern": "\\S", "maxLength": 100 },
+        "field": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "type", "label", "required"],
+            "properties": {
+                "id": {
+                    "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,99}(?![\\s\\S])",
+                    "not": { "enum": ["constructor", "prototype", "toString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString"] }
+                },
+                "type": { "enum": ["text", "paragraph", "select"] },
+                "label": { "$ref": "#/definitions/label" },
+                "description": { "$ref": "#/definitions/shortText" },
+                "required": { "type": "boolean" },
+                "options": {
+                    "type": "array", "minItems": 1, "maxItems": 25, "uniqueItems": true,
+                    "items": { "$ref": "#/definitions/shortText" }
+                },
+                "maxLength": { "type": "integer", "minimum": 1, "maximum": 800, "default": 800 }
+            },
+            "if": { "properties": { "type": { "const": "select" } } },
+            "then": { "required": ["options"], "not": { "required": ["maxLength"] } },
+            "else": { "not": { "required": ["options"] } }
+        }
+    }
+}

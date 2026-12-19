@@ -9,15 +9,6 @@
         "permanent": "Permanent",
         "none": "None"
     },
-    "switching": {
-        "description": "Check whether your timed role is ready to switch.",
-        "unavailable": "This command is not available here.",
-        "notConfigured": "This role switch is not configured.",
-        "noTimer": "No active timer was found for this role.",
-        "notReady": "Your role is not ready to switch yet.",
-        "updated": "Role updated!",
-        "notUpdated": "No eligible role was updated."
-    },
     "errors": {
         "unexpected": "An error occurred while processing the command.",
         "permissionDenied": "You don't have permission to do that.",
@@ -26,6 +17,62 @@
         "invalidDuration": "Invalid duration.",
         "activeExile": "This member already has an active exile.",
         "inactiveCase": "This case is no longer active for this member."
+    },
+    "whitelist": {
+        "description": "Apply for the whitelist or review pending applications.",
+        "status": "Check your membership or edit your application privately.",
+        "review": "Open the shared staff review queue.",
+        "open": "Open the [shared review panel]({url}).",
+        "forbidden": "You need an authorized moderator role to review applications.",
+        "stale": "This application has changed or was already reviewed. Check the current review panel.",
+        "self": "Another staff member must review your application.",
+        "blocked": "This member is currently exiled. Approval is blocked until the exile ends.",
+        "absent": "This applicant is no longer in the server. Wait for them to rejoin or deny the application.",
+        "refresh": "The shared review panel is up to date.",
+        "denyTitle": "Deny application #{id}",
+        "reason": "Reason shown to the applicant",
+        "invalidReason": "Please provide a reason between 1 and 800 characters long.",
+        "approved": "Approved application #{id}. Probation has started.",
+        "pending": "Approved application #{id}. Role synchronization is pending and will be retried.",
+        "denied": "Denied application #{id}. The applicant can check the reason privately.",
+        "syncFailed": "The decision was saved, but a channel update failed. Refresh the review panel.",
+        "panel": {
+            "apply": "Apply",
+            "status": "Check status",
+            "approve": "Approve",
+            "deny": "Deny",
+            "refresh": "Refresh",
+            "empty": "No applications awaiting review.",
+            "review": "Application #{id} · Revision {revision} · Pending: {count}",
+            "created": "Account created",
+            "joined": "Joined server",
+            "submitted": "Application submitted",
+            "edited": "Application edited",
+            "approved": "Application approved",
+            "denied": "Application denied"
+        },
+        "player": {
+            "apply": "Apply",
+            "edit": "Edit application",
+            "confirm": "Confirm submission",
+            "cancel": "Cancel",
+            "preview": "Review your application before submitting",
+            "saved": "Your application has been saved and is awaiting review.",
+            "cancelled": "Your changes have been discarded. No application was submitted or updated.",
+            "invalid": "Some answers are invalid. Please reopen the form, complete all required fields, and check your answer lengths and selections.",
+            "stale": "This application session has expired or is no longer current. Check your application status and try again.",
+            "none": "You have not submitted a whitelist application yet.",
+            "pending": "Your application was submitted on {date} and is awaiting review. You can edit it until a decision is made.",
+            "approved": "You are fully whitelisted.",
+            "probation": "You are whitelisted and currently on probation.",
+            "started": "Probation started: {date}",
+            "due": "Scheduled probation end: {date}",
+            "paused": "Probation paused on {date}. The end date will be adjusted when probation resumes.",
+            "denied": "Your application was denied. Reason:",
+            "reapply": "Reapply",
+            "ready": "You can submit a new application now.",
+            "cooldown": "You can submit a new application on {date}."
+        }
     },
     "moderation": {
     "warn": {
